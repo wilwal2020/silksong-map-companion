@@ -60,11 +60,11 @@ yourself:
    the **📷 Picture for the next pin** field at the bottom of the screen and
    paste onto that — where you point is the whole answer, so there's no chooser
    to click through.)
-2. **Drag** the screenshot where it belongs. `Shift`+scroll (or the − / +
-   buttons) resizes it; arrow keys nudge it one map pixel at a time (`Shift`
-   for ten), always snapping onto the map's own pixel grid so an exact fit is
-   reachable however you dragged it. A plain scroll still zooms the map, and
-   dragging off the screenshot still pans. `Ctrl+Z` steps back through where
+2. **Drag** the screenshot where it belongs. Drag a corner to resize it, or
+   `Shift`+scroll for 1% per notch; arrow keys nudge it one map pixel at a time
+   (`Shift` for ten), always snapping onto the map's own pixel grid so an exact
+   fit is reachable however you dragged it. A plain scroll still zooms the map,
+   and dragging off the screenshot still pans. `Ctrl+Z` steps back through where
    the screenshot has been — each drag, nudge, resize or auto-align is one
    step, and it undoes the *screenshot's* moves, never the previous paste.
 3. Press **Place it**, then click **your player's spot** on the map to drop a
@@ -78,12 +78,11 @@ Once there's something on the map to line up against, alignment is handled for
 you where it can be:
 
 - **On paste**, it immediately tries to line the screenshot up with what's
-  already there. Point roughly at the right spot and it arrives exactly right —
-  the step bar says so, and there's nothing to do but confirm. It searches
-  closely around where you pointed and more coarsely out to about 1.5
-  screenshot-widths. Beyond that it stays put rather than guessing; drag it
-  nearer and press **Auto-align**. If it ever guesses wrong, `Ctrl+Z` puts it
-  back where you dropped it.
+  already there. Point roughly at the right spot and it flies straight onto
+  it, and there's nothing to do but confirm. It searches closely around where
+  you pointed and more coarsely out to about 1.5 screenshot-widths. Beyond that
+  it stays put rather than guessing; drag it nearer and press **Auto-align**.
+  If it ever guesses wrong, `Ctrl+Z` puts it back where you dropped it.
 
   It does not need the screenshot to match what's on the map everywhere — only
   where the two actually overlap. Adding a screenshot of a big newly-explored
@@ -94,10 +93,20 @@ you where it can be:
   map underneath, so everything that already matches cancels to black. Nudge
   until the overlapping part goes dark and it's exactly right.
 
-Neither ever resizes the screenshot: all of a game's screenshots come from the
-same in-game zoom, so the size is taken as correct and only the position is
-searched, around where you dropped it. If auto-align can't find a fit it says so
-and leaves your placement untouched.
+By default neither changes the screenshot's size: most games draw every map
+screenshot at one zoom, so the size you set is taken as right and only the
+position is searched. For a game whose map zooms, turn on **Resize** (the
+button beside Auto-align, remembered per game). Auto-align then searches sizes
+too — the size of your last paste first, then the sizes this game keeps coming
+back to, then everything from half to double — and the Auto-align button grows
+a side each way, **smaller** and **bigger**, for when you can see which way the
+size is wrong. Searching every size takes a few seconds. If auto-align can't
+find a fit it says why and leaves your placement untouched.
+
+How much of the map under a screenshot has to agree before a fit is accepted
+is a slider: rest the pointer on **Auto-align** for a moment. 50% suits most
+maps; lower it if placements you know are right get refused, raise it if it
+snaps to wrong spots.
 
 Each paste remembers the size you settled on, so after the first screenshot
 there's usually nothing to resize. Everything else — pin types, notes, attached

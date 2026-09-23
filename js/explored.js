@@ -235,6 +235,17 @@ function prepPaste(bitmap, refContent = null, mapRect = null, scale = 1, fadeBg 
   return c;
 }
 
+// How every shrink the aligner makes is resampled. The canvas default ('low')
+// samples a couple of source pixels per destination pixel, which at the 5-20x
+// reductions the search works at means a thin outline is kept or dropped
+// depending on where the grid happens to fall — so the composite and a new
+// screenshot of the same ground come out as visibly different masks. 'high'
+// averages everything under each destination pixel. Measured on real MIO
+// pastes (see tools/align-bench): the three placements it used to accept 10-31px
+// out all came back exact, and a correct fit's `cover` rose from a median of
+// 0.65 to 0.78, clear of the 0.60 the wrong ones reached — at the same speed.
+const REDUCE = 'high';
+
 // Binary "content" mask (room outlines / text / markers) of a canvas, from
 // local contrast — a pixel notably brighter than its coarse local mean. Works
 // on the opaque composite and on a raw screenshot alike, so the two can be
@@ -245,7 +256,10 @@ function contrastMask(cnv) {
   const bw = Math.max(1, W >> 3), bh = Math.max(1, H >> 3);
   const bc = document.createElement('canvas');
   bc.width = bw; bc.height = bh;
-  bc.getContext('2d').drawImage(cnv, 0, 0, bw, bh);
+  const bx = bc.getContext('2d');
+  // a real average of each 8x8 block (see REDUCE)
+  bx.imageSmoothingQuality = REDUCE;
+  bx.drawImage(cnv, 0, 0, bw, bh);
   const uc = document.createElement('canvas');
   uc.width = W; uc.height = H;
   const ux = uc.getContext('2d', { willReadFrequently: true });
@@ -622,7 +636,10 @@ export class Explored {
   // one-sided, but the fine climb that follows reaches ±25% in either
   // direction, so pressing "smaller" on a screenshot that was actually too
   // small used to hand back a BIGGER one.
-  autoAlign(bitmap, rect, { pad = 1.6, scales = null, bound = null } = {}) {
+  // `minCover` is the bar the caller will judge the answer by. An answer that
+  // already falls short of it skips the pixel polish and the neighbour check,
+  // and comes back with `sharp: null`.
+  autoAlign(bitmap, rect, { pad = 1.6, scales = null, bound = null, minCover = null } = {}) {
     const s = this.scale;
     const bmp = canvasOf(bitmap.width, bitmap.height);
     bmp.getContext('2d').drawImage(bitmap, 0, 0);
@@ -654,6 +671,7 @@ export class Explored {
       const ec = canvasOf(rw, rh);
       const ex = ec.getContext('2d', { willReadFrequently: true });
       ex.imageSmoothingEnabled = true;
+      ex.imageSmoothingQuality = REDUCE;
       // a source rect reaching past the composite's edge is clipped in step
       // with the destination, so this stays aligned at the map borders
       ex.drawImage(this.canvas, reg.x, reg.y, reg.w, reg.h, 0, 0, rw, rh);
@@ -671,6 +689,7 @@ export class Explored {
       const nc = canvasOf(pw, ph);
       const nx = nc.getContext('2d', { willReadFrequently: true });
       nx.imageSmoothingEnabled = true;
+      nx.imageSmoothingQuality = REDUCE;
       nx.drawImage(bmp, 0, 0, pw, ph);
       const N = contrastMask(nc);
       if (N.n < 40) return [];
@@ -851,12 +870,14 @@ export class Explored {
       const ec = canvasOf(rw, rh);
       const ex = ec.getContext('2d', { willReadFrequently: true });
       ex.imageSmoothingEnabled = true;
+      ex.imageSmoothingQuality = REDUCE;
       ex.drawImage(this.canvas, Math.round(c.x * s), Math.round(c.y * s),
         Math.round(c.w * s), Math.round(c.h * s), 0, 0, rw, rh);
       const E = contrastMask(ec);
       const nc = canvasOf(rw, rh);
       const nx = nc.getContext('2d', { willReadFrequently: true });
       nx.imageSmoothingEnabled = true;
+      nx.imageSmoothingQuality = REDUCE;
       nx.drawImage(bmp, 0, 0, rw, rh);
       const N = contrastMask(nc);
       let inter = 0;
@@ -1062,6 +1083,14 @@ export class Explored {
     best = step(best, 620, 600);
     best = step(best, Infinity, 600);
 
+    // An answer already short of the caller's bar cannot be rescued by what
+    // follows. The polish moves it a pixel or two, never onto a different spot,
+    // and `cover` — the number the bar is set on — is taken here and does not
+    // change after. The polish and the neighbour check are the two most
+    // expensive steps left, so a paste that is going to be refused shouldn't
+    // wait for them.
+    const hopeless = minCover != null && best.cover < minCover;
+
     // ...and then settle the last pixel on the pixels themselves. The mask
     // search cannot see this far; `polish` compares the two pictures directly
     // and keeps whichever nudge comes out darkest where they overlap. The
@@ -1075,27 +1104,31 @@ export class Explored {
     // round is nearly free, because a round that finds nothing to do stops the
     // loop, and that is the usual case.
     let tuned = null;
-    try {
-      let cur = { x: best.x, y: best.y, w: best.w, h: best.h };
-      for (let i = 0; i < 4; i++) {
-        const pk = [1, 0.996, 0.998, 1.002, 1.004]
-          .filter(k => cur.w * k >= loW && cur.w * k <= hiW);
-        const t = this.polish(bmp, cur, pk.length ? { scales: pk } : { scales: [1] });
-        if (!t) break;
-        tuned = t;
-        const settled = Math.abs(t.x - cur.x) < 0.02 && Math.abs(t.y - cur.y) < 0.02
-          && Math.abs(t.w / cur.w - 1) < 1e-4;
-        cur = { x: t.x, y: t.y, w: t.w, h: t.h };
-        if (settled) break;
-      }
-    } catch { tuned = null; }
+    if (!hopeless) {
+      try {
+        let cur = { x: best.x, y: best.y, w: best.w, h: best.h };
+        for (let i = 0; i < 4; i++) {
+          const pk = [1, 0.996, 0.998, 1.002, 1.004]
+            .filter(k => cur.w * k >= loW && cur.w * k <= hiW);
+          const t = this.polish(bmp, cur, pk.length ? { scales: pk } : { scales: [1] });
+          if (!t) break;
+          tuned = t;
+          const settled = Math.abs(t.x - cur.x) < 0.02 && Math.abs(t.y - cur.y) < 0.02
+            && Math.abs(t.w / cur.w - 1) < 1e-4;
+          cur = { x: t.x, y: t.y, w: t.w, h: t.h };
+          if (settled) break;
+        }
+      } catch { tuned = null; }
+    }
     const out = tuned || best;
 
     // is this spot actually better than its neighbours, or would anywhere do?
     let sharp = null;
-    try {
-      sharp = this.distinctness(bmp, { x: out.x, y: out.y, w: out.w, h: out.h });
-    } catch { sharp = null; }
+    if (!hopeless) {
+      try {
+        sharp = this.distinctness(bmp, { x: out.x, y: out.y, w: out.w, h: out.h });
+      } catch { sharp = null; }
+    }
 
     return {
       x: out.x, y: out.y, w: out.w, h: out.h,

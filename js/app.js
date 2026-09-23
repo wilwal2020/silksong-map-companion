@@ -1902,6 +1902,12 @@ function alignAccepted(r) {
     && (r.score >= 0.03 || r.evidence >= 0.5);
 }
 
+// Every search goes through here, so it is told the bar it will be judged by
+// and can skip polishing an answer that is going to be turned away anyway.
+function alignOnto(onto, img, rect, opts = {}) {
+  return onto.autoAlign(img, rect, { ...opts, minCover: alignMinCover });
+}
+
 // Why it refused, in words. A bare "couldn't line it up" leaves you guessing
 // between "move it closer", "there is nothing here to match" and "it looked
 // but disagreed" — which are three different things to do next, and the
@@ -2048,7 +2054,7 @@ function alignSettled(img, rect, first, { scales, bound }) {
     // round that overshot is free to come back towards it — and still cannot
     // cross it, which is all the press actually asked for.
     const b = bound && { lo: bound.lo * rect.w / cur.w, hi: bound.hi * rect.w / cur.w };
-    const r = work().autoAlign(img, cur, { scales: scales ? [1] : null, bound: b });
+    const r = alignOnto(work(), img, cur, { scales: scales ? [1] : null, bound: b });
     // a round that comes back refused says the previous answer was the good
     // one — keep it rather than trading down
     if (!r || !alignAccepted(r)) break;
@@ -2102,20 +2108,20 @@ function runAutoAlign(dir = 0) {
       // necessarily the one on top right now
       const onto = work();
       if (scales && dir === 0) {
-        r = onto.autoAlign(p.img, rect);
+        r = alignOnto(onto, p.img, rect);
         for (const k of known) {
           if (alignAccepted(r)) break;
-          r = onto.autoAlign(p.img, rect, { scales: [k] });
+          r = alignOnto(onto, p.img, rect, { scales: [k] });
         }
-        if (!alignAccepted(r)) r = onto.autoAlign(p.img, rect, { scales });
+        if (!alignAccepted(r)) r = alignOnto(onto, p.img, rect, { scales });
       } else if (scales) {
         for (const k of known) {
           if (alignAccepted(r)) break;
-          r = onto.autoAlign(p.img, rect, { scales: [k], bound });
+          r = alignOnto(onto, p.img, rect, { scales: [k], bound });
         }
-        if (!alignAccepted(r)) r = onto.autoAlign(p.img, rect, { scales, bound });
+        if (!alignAccepted(r)) r = alignOnto(onto, p.img, rect, { scales, bound });
       } else {
-        r = onto.autoAlign(p.img, rect, {});
+        r = alignOnto(onto, p.img, rect);
       }
       r = alignSettled(p.img, rect, r, { scales, bound });
     } catch (e) {
@@ -2251,18 +2257,31 @@ async function commitPaste(bitmap, rect, baseWidth) {
   if (data && lastUndo) lastUndo.pinId = data.id; // undo takes the pin with it
 }
 
-// Before the chooser opens, see whether this is simply a map screenshot that
-// belongs somewhere. One that lines up with what is already down answers "what
-// did you paste?" by itself, so it skips the question and arrives already
-// positioned — but still waiting on your confirmation, exactly as if you had
-// dragged it there and pressed Auto-align. A photo of a room lines up with
-// nothing, so the chooser appears for it and "a picture of what's here" is one
-// click away as before.
+// The quick searches, cheapest first: the size the last paste ended up — a
+// game's zoom usually holds for a run of screenshots — and then, when resizing
+// is allowed, the other sizes this game keeps coming back to (see the same
+// reasoning, at more length, in runAutoAlign). The full size ladder is not in
+// here: it costs seconds, and only runs once these have come back empty.
+function alignQuick(onto, img, start) {
+  let r = alignOnto(onto, img, start);
+  if (scalesForDir(0)) {
+    for (const k of scaleShortlist(start, img, 0)) {
+      if (alignAccepted(r)) break;
+      r = alignOnto(onto, img, start, { scales: [k] });
+    }
+  }
+  return r;
+}
+
+// Before a paste is handed over to be placed by hand, see whether it simply
+// belongs somewhere. A screenshot that lines up with what is already down
+// arrives already positioned — flown into place, and still waiting on your
+// confirmation, exactly as if you had dragged it there and pressed Auto-align.
 //
-// The cheap pass only: sizes are not searched here. A screenshot at a size the
-// map has not seen is a real case, but it is the uncommon one, and making
-// every photo of a room wait through a size ladder to be told "no" is a poor
-// trade. That case still gets the full search from inside the place flow.
+// The quick searches only (see alignQuick). When they find nothing, what was
+// tried goes along with the decoded image, so the place flow carries on from
+// here instead of decoding the same image and running the same searches again
+// before it reaches the size ladder.
 async function tryPlaceOnPaste(blob) {
   beginWork();
   try {
@@ -2272,6 +2291,8 @@ async function tryPlaceOnPaste(blob) {
   }
 }
 
+// Resolves with null once the paste has been dealt with, or with
+// { bitmap, start, tried } for the place flow to carry on from.
 async function placeOnPaste(blob) {
   const bitmap = await createImageBitmap(blob);
   const start = startRectFor(bitmap);
@@ -2283,7 +2304,7 @@ async function placeOnPaste(blob) {
   await new Promise(r => setTimeout(r, 30));   // let the spinner paint
   let r = null;
   try {
-    r = work().autoAlign(bitmap, start);
+    r = alignQuick(work(), bitmap, start);
   } catch (e) {
     console.warn('[map] paste pre-align failed:', e.message);
   }
@@ -2297,61 +2318,56 @@ async function placeOnPaste(blob) {
     // is never composited on the strength of the aligner's word alone
     view.clearGhost();
     await placeAndCommit(bitmap, rect, { snapped: true, dropped: start });
-    return true;
+    return null;
   }
-  // Not a map screenshot, most likely — so no shake, nothing failed. It goes
-  // quietly and the chooser asks what it was.
+  // Nothing failed — it just didn't find its own spot, so no shake. It goes
+  // quietly on to be placed by hand.
   view.clearGhost();
-  bitmap.close?.();
-  updateEmptyHint();
-  return false;
+  return { bitmap, start, tried: r };
 }
 
-async function handleManualPlace(blob) {
+// `pre` is what placeOnPaste already tried, when the paste came that way.
+async function handleManualPlace(blob, pre = null) {
   beginWork();
   try {
-    return await manualPlace(blob);
+    return await manualPlace(blob, pre);
   } finally {
     endWork();
   }
 }
 
-async function manualPlace(blob) {
-  const bitmap = await createImageBitmap(blob);
+async function manualPlace(blob, pre = null) {
+  const bitmap = pre ? pre.bitmap : await createImageBitmap(blob);
   $('#empty-hint').classList.add('hidden');
-  let start = startRectFor(bitmap);
+  let start = pre ? pre.start : startRectFor(bitmap);
 
   // Give auto-align first crack at it: if the screenshot lands anywhere near
   // where it belongs, it arrives already lined up and there's nothing to do
-  // but confirm. A stricter bar than the button's — this move wasn't asked
-  // for, so weak evidence should leave the paste where it dropped.
+  // but confirm. The bar is the same one the button uses (see alignAccepted),
+  // and a wrong guess is one Ctrl+Z back to where it dropped.
   let snapped = false;
   const dropped = { ...start };   // where it landed before we moved it for them
   if (!work().isBlank()) {
-    const pasteScales = scalesForDir(0);   // no direction to go on yet
-    spinner(true, pasteScales ? 'Lining it up and sizing it…' : 'Lining it up with your map…');
-    await new Promise(r => setTimeout(r, 30)); // let the spinner paint first
-    try {
-      // the size it starts at is the size the last paste ended up, so it is
-      // usually still right — try it alone, then the other sizes this game
-      // keeps coming back to, and only then search properly (see the same
-      // reasoning, at more length, in runAutoAlign)
-      const onto = work();
-      let r = onto.autoAlign(bitmap, start);
-      if (pasteScales) {
-        for (const k of scaleShortlist(start, bitmap, 0)) {
-          if (alignAccepted(r)) break;
-          r = onto.autoAlign(bitmap, start, { scales: [k] });
-        }
-        if (!alignAccepted(r)) r = onto.autoAlign(bitmap, start, { scales: pasteScales });
+    const ladder = scalesForDir(0);   // no direction to go on yet
+    let r = pre ? pre.tried : null;
+    // A paste that came through placeOnPaste has had the quick searches
+    // already, so all that is left for it is the ladder — and that only when
+    // resizing is allowed. Nothing left to try means no spinner either.
+    if (!pre || ladder) {
+      spinner(true, ladder ? 'Lining it up and sizing it…' : 'Lining it up with your map…');
+      await new Promise(res => setTimeout(res, 30)); // let the spinner paint first
+      try {
+        const onto = work();
+        if (!pre) r = alignQuick(onto, bitmap, start);
+        if (ladder && !alignAccepted(r)) r = alignOnto(onto, bitmap, start, { scales: ladder });
+      } catch (e) {
+        console.warn('[map] auto-align on paste failed:', e.message);
       }
-      console.log('[map] auto-align on paste:', r);
-      // when it may resize, the size it found is part of the answer
-      if (alignAccepted(r)) { start = { ...start, x: r.x, y: r.y, w: r.w, h: r.h }; snapped = true; }
-    } catch (e) {
-      console.warn('[map] auto-align on paste failed:', e.message);
+      spinner(false);
     }
-    spinner(false);
+    console.log('[map] auto-align on paste:', r);
+    // when it may resize, the size it found is part of the answer
+    if (alignAccepted(r)) { start = { ...start, x: r.x, y: r.y, w: r.w, h: r.h }; snapped = true; }
   }
 
   await placeAndCommit(bitmap, start, { snapped, dropped });
@@ -2476,7 +2492,7 @@ function routePaste(blob) {
   // already positioned is the same either way.
   if (handPlaced()) {
     if (explored.isBlank()) handleManualPlace(blob);
-    else tryPlaceOnPaste(blob).then(placed => { if (!placed) handleManualPlace(blob); });
+    else tryPlaceOnPaste(blob).then(left => { if (left) handleManualPlace(blob, left); });
     return;
   }
 
