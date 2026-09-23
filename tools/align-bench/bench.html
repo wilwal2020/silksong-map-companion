@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Align bench</title>
+<style>body{background:#111;color:#ddd;font:12px monospace} canvas{max-width:100%;border:1px solid #444}</style>
+<div id="log">loading OpenCV…</div>
+<p>Drive it from the console: <code>const B = await import('./run.js'); await B.ready();</code> — see README.md.</p>
+<script>
+  // never resolve a promise WITH cv (non-compliant thenable) — resolve with true
+  window.cvReady = new Promise(ok => {
+    window.Module = { onRuntimeInitialized() { document.getElementById('log').textContent = 'OpenCV ready'; ok(true); } };
+  });
+</script>
+<script src="../../vendor/opencv.js"></script>

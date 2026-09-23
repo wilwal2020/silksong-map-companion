@@ -285,6 +285,9 @@ interior; it never adds anything you haven't pasted.
 - `js/games.js` — the game list (built-in Silksong + your own) and world sizes.
 - `js/store.js` — IndexedDB persistence, scoped per game.
 - `vendor/opencv.js` — bundled OpenCV.js.
+- `tools/align-bench/` — a replay benchmark for custom-game auto-align on real
+  screenshots (a development tool, not part of the site; its screenshots stay
+  local).
 
 ## Credits
 

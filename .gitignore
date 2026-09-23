@@ -4,6 +4,9 @@ silksong map.png
 # local calibration screenshots (user's own captures)
 test shots/
 
+# the align bench's screenshots and map backups (user's own captures)
+tools/align-bench/data/
+
 .claude/
 node_modules/
 Thumbs.db
