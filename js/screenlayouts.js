@@ -18,18 +18,42 @@
 import { store } from './store.js';
 
 const KEY = 'screenLayouts';      // { [gameId]: Layout[] }
-const SAMPLE_MAX = 1600;          // the kept example is shrunk to this width
+// The example is kept at full size: a player marker boxed on it later is cut
+// out of it, and a shrunk copy would hand the marker finder a blurred marker.
+const SAMPLE_MAX = 4096;
+const MARKER_KEY = 'playerMarkers';  // { [gameId]: { png, box, w, h, updated } }
 
 // Layout: { id, w, h, cuts: [{x, y, w, h}] in that screenshot's pixels,
 //           on: bool, sample: Blob (a small JPEG of the example), updated }
 
 let all = {};
+let markers = {};
 let gameId = 'silksong';
 
 export async function loadLayouts(id) {
   gameId = id;
   const saved = await store.getGlobal(KEY);
   all = saved && typeof saved === 'object' ? saved : {};
+  const m = await store.getGlobal(MARKER_KEY);
+  markers = m && typeof m === 'object' ? m : {};
+}
+
+// ------------------------------------------------------- the player marker
+
+// What this game's player marker looks like: a crop of an example screenshot
+// (the box you drew plus a margin of ground — see marker.js cropMarker), with
+// `box` = where your box sits inside it, and w/h = the size of the
+// screenshot it came from.
+export function playerMarker() { return markers[gameId] || null; }
+
+export async function savePlayerMarker(m) {
+  markers[gameId] = { ...m, updated: Date.now() };
+  await store.putGlobal(MARKER_KEY, markers);
+}
+
+export async function deletePlayerMarker() {
+  delete markers[gameId];
+  await store.putGlobal(MARKER_KEY, markers);
 }
 
 export function layouts() { return all[gameId] || []; }
@@ -62,9 +86,8 @@ export async function replaceLayouts(list) {
 
 // a deleted game takes its layouts with it
 export async function forgetGameLayouts(id) {
-  if (!all[id]) return;
-  delete all[id];
-  await persist();
+  if (all[id]) { delete all[id]; await persist(); }
+  if (markers[id]) { delete markers[id]; await store.putGlobal(MARKER_KEY, markers); }
 }
 
 export function layoutFor(w, h) {
@@ -120,6 +143,8 @@ export class LayoutEditor {
     this.img = null;        // the example (bitmap or image)
     this.w = 0; this.h = 0; // the screenshot's real size
     this.cuts = [];
+    this.marker = null;     // the box round the player marker, if one is drawn
+    this.mode = 'cut';      // 'cut' draws boxes to cut out, 'marker' the marker box
     this.sel = -1;
     this.preview = false;
     this.drag = null;
@@ -139,16 +164,35 @@ export class LayoutEditor {
     new ResizeObserver(() => this.render()).observe(canvas.parentElement);
   }
 
-  load(img, w, h, cuts) {
+  load(img, w, h, cuts, marker = null) {
     this.img = img;
     this.w = w; this.h = h;
     this.cuts = cuts.map(r => ({ ...r }));
+    this.marker = marker ? { ...marker } : null;
+    this.sel = -1;
+    this.drag = null;
+    this.render();
+  }
+
+  // the boxes the current tool works on
+  get boxes() { return this.mode === 'marker' ? (this.marker ? [this.marker] : []) : this.cuts; }
+
+  setMode(mode) {
+    this.mode = mode;
     this.sel = -1;
     this.drag = null;
     this.render();
   }
 
   remove(i = this.sel) {
+    if (this.mode === 'marker') {
+      if (!this.marker) return;
+      this.marker = null;
+      this.sel = -1;
+      this.render();
+      this.onChange();
+      return;
+    }
     if (i < 0 || i >= this.cuts.length) return;
     this.cuts.splice(i, 1);
     this.sel = -1;
@@ -176,10 +220,11 @@ export class LayoutEditor {
   // a handle of the box you're working on wins over a box underneath it
   _hit(p) {
     const t = HANDLE / this.k * (devicePixelRatio || 1);
-    const order = [...this.cuts.keys()].reverse();
+    const list = this.boxes;
+    const order = [...list.keys()].reverse();
     if (this.sel >= 0) order.unshift(this.sel);
     for (const i of order) {
-      const r = this.cuts[i];
+      const r = list[i];
       if (p.x < r.x - t || p.x > r.x + r.w + t || p.y < r.y - t || p.y > r.y + r.h + t) continue;
       const L = Math.abs(p.x - r.x) <= t, R = Math.abs(p.x - (r.x + r.w)) <= t;
       const T = Math.abs(p.y - r.y) <= t, B = Math.abs(p.y - (r.y + r.h)) <= t;
@@ -195,13 +240,14 @@ export class LayoutEditor {
   // HUD bars sit flush against the screen edge, and a box that stops 2px short
   // leaves a sliver of UI on your map
   _snapX(x) {
-    const t = SNAP / this.k * (devicePixelRatio || 1);
+    // a marker is never against the edge, and snapping would only fight you
+    const t = this.mode === 'marker' ? -1 : SNAP / this.k * (devicePixelRatio || 1);
     if (x < t) return 0;
     if (x > this.w - t) return this.w;
     return Math.round(Math.max(0, Math.min(this.w, x)));
   }
   _snapY(y) {
-    const t = SNAP / this.k * (devicePixelRatio || 1);
+    const t = this.mode === 'marker' ? -1 : SNAP / this.k * (devicePixelRatio || 1);
     if (y < t) return 0;
     if (y > this.h - t) return this.h;
     return Math.round(Math.max(0, Math.min(this.h, y)));
@@ -215,12 +261,19 @@ export class LayoutEditor {
     if (hit.i >= 0) {
       this.sel = hit.i;
       this.drag = { kind: hit.edge ? 'resize' : 'move', edge: hit.edge, i: hit.i,
-        start: p, orig: { ...this.cuts[hit.i] } };
+        start: p, orig: { ...this.boxes[hit.i] } };
     } else {
       const x = this._snapX(p.x), y = this._snapY(p.y);
-      this.cuts.push({ x, y, w: 0, h: 0 });
-      this.sel = this.cuts.length - 1;
-      this.drag = { kind: 'new', i: this.sel, ax: x, ay: y };
+      if (this.mode === 'marker') {
+        // there is one marker: drawing a new box replaces it
+        this.drag = { kind: 'new', i: 0, ax: x, ay: y, prev: this.marker };
+        this.marker = { x, y, w: 0, h: 0 };
+        this.sel = 0;
+      } else {
+        this.cuts.push({ x, y, w: 0, h: 0 });
+        this.sel = this.cuts.length - 1;
+        this.drag = { kind: 'new', i: this.sel, ax: x, ay: y };
+      }
     }
     this.render();
   }
@@ -237,7 +290,7 @@ export class LayoutEditor {
           nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' })[h.edge];
       return;
     }
-    const d = this.drag, r = this.cuts[d.i];
+    const d = this.drag, r = this.boxes[d.i];
     if (d.kind === 'new') {
       const x = this._snapX(p.x), y = this._snapY(p.y);
       r.x = Math.min(d.ax, x); r.y = Math.min(d.ay, y);
@@ -248,7 +301,7 @@ export class LayoutEditor {
       nx = Math.max(0, Math.min(this.w - o.w, nx));
       ny = Math.max(0, Math.min(this.h - o.h, ny));
       // either side may snap to its border
-      const t = SNAP / this.k * (devicePixelRatio || 1);
+      const t = this.mode === 'marker' ? -1 : SNAP / this.k * (devicePixelRatio || 1);
       if (nx < t) nx = 0; else if (this.w - (nx + o.w) < t) nx = this.w - o.w;
       if (ny < t) ny = 0; else if (this.h - (ny + o.h) < t) ny = this.h - o.h;
       r.x = nx; r.y = ny;
@@ -270,14 +323,80 @@ export class LayoutEditor {
     const d = this.drag;
     this.drag = null;
     try { this.cv.releasePointerCapture(e.pointerId); } catch {}
-    const r = this.cuts[d.i];
+    const r = this.boxes[d.i];
     if (r && (r.w < MIN_BOX || r.h < MIN_BOX)) {
-      // a click on empty ground: nothing to keep, and nothing selected
-      if (d.kind === 'new') { this.cuts.splice(d.i, 1); this.sel = -1; }
+      // A click with the marker tool boxes whatever you clicked on: on a
+      // whole-screen picture the marker is a few pixels across, too small to
+      // drag a snug box round by hand. Elsewhere a click keeps nothing.
+      if (d.kind === 'new' && this.mode === 'marker') {
+        this.marker = this._autoBox(d.ax, d.ay) || d.prev || null;
+        this.sel = this.marker ? 0 : -1;
+      }
+      else if (d.kind === 'new') { this.cuts.splice(d.i, 1); this.sel = -1; }
       else Object.assign(r, d.orig);
     }
     this.render();
     this.onChange();
+  }
+
+  // The box round the thing at (px, py): everything there that stands out
+  // from the ground around it and is joined to the pixel you clicked (or the
+  // nearest one that stands out), kept to a sensible marker size so a wall it
+  // touches doesn't drag the box across the map.
+  _autoBox(px, py) {
+    if (!this.img) return null;
+    const R = 48, LIM = 36;             // look ±R; a marker is at most ±LIM
+    const x0 = Math.max(0, Math.round(px) - R), y0 = Math.max(0, Math.round(py) - R);
+    const x1 = Math.min(this.w, Math.round(px) + R), y1 = Math.min(this.h, Math.round(py) + R);
+    const W = x1 - x0, H = y1 - y0;
+    if (W < 4 || H < 4) return null;
+    const s = this.img.width / this.w;  // the example may be a smaller copy
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(this.img, x0 * s, y0 * s, W * s, H * s, 0, 0, W, H);
+    const d = g.getImageData(0, 0, W, H).data;
+    const ring = [[], [], []];
+    for (let x = 0; x < W; x++) for (const y of [0, H - 1]) {
+      const i = (y * W + x) * 4; ring[0].push(d[i]); ring[1].push(d[i + 1]); ring[2].push(d[i + 2]);
+    }
+    for (let y = 0; y < H; y++) for (const x of [0, W - 1]) {
+      const i = (y * W + x) * 4; ring[0].push(d[i]); ring[1].push(d[i + 1]); ring[2].push(d[i + 2]);
+    }
+    const bg = ring.map(a => a.sort((p, q) => p - q)[a.length >> 1]);
+    const out = p => {
+      const i = p * 4;
+      return Math.max(Math.abs(d[i] - bg[0]), Math.abs(d[i + 1] - bg[1]), Math.abs(d[i + 2] - bg[2])) > 38;
+    };
+    const cx = Math.round(px) - x0, cy = Math.round(py) - y0;
+    let start = -1, best = Infinity;
+    for (let y = Math.max(0, cy - 6); y <= Math.min(H - 1, cy + 6); y++) {
+      for (let x = Math.max(0, cx - 6); x <= Math.min(W - 1, cx + 6); x++) {
+        const dd = (x - cx) ** 2 + (y - cy) ** 2;
+        if (dd < best && out(y * W + x)) { best = dd; start = y * W + x; }
+      }
+    }
+    if (start < 0) return null;
+    const seen = new Uint8Array(W * H);
+    const stack = [start];
+    seen[start] = 1;
+    let bx0 = Infinity, by0 = Infinity, bx1 = -1, by1 = -1;
+    while (stack.length) {
+      const p = stack.pop(), x = p % W, y = (p / W) | 0;
+      bx0 = Math.min(bx0, x); by0 = Math.min(by0, y); bx1 = Math.max(bx1, x); by1 = Math.max(by1, y);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        if (Math.abs(xx - cx) > LIM || Math.abs(yy - cy) > LIM) continue;
+        const q = yy * W + xx;
+        if (!seen[q] && out(q)) { seen[q] = 1; stack.push(q); }
+      }
+    }
+    const pad = 1;
+    const bx = Math.max(0, x0 + bx0 - pad), by = Math.max(0, y0 + by0 - pad);
+    const bw = Math.min(this.w, x0 + bx1 + 1 + pad) - bx, bh = Math.min(this.h, y0 + by1 + 1 + pad) - by;
+    if (bw < 3 || bh < 3) return null;
+    return { x: bx, y: by, w: bw, h: bh };
   }
 
   render() {
@@ -287,7 +406,11 @@ export class LayoutEditor {
     // width, a tall one by its height — never a scrollbar
     const stage = cv.parentElement;
     const maxW = stage.clientWidth;
-    const maxH = (parseFloat(getComputedStyle(stage).maxHeight) || innerHeight * 0.62)
+    // ...and the dialog round it must still fit the window: whatever else is
+    // in it takes its share first
+    const dlg = cv.closest('dialog');
+    const others = dlg ? dlg.offsetHeight - stage.offsetHeight : 0;
+    const maxH = Math.max(140, Math.min(innerHeight * 0.62, innerHeight - others - 64))
       - (stage.offsetHeight - stage.clientHeight);   // less its border
     const fit = this.w ? Math.min(maxW / this.w, maxH / this.h) : 1;
     const cssW = Math.max(1, Math.floor(this.w * fit)), cssH = Math.max(1, Math.floor(this.h * fit));
@@ -309,6 +432,8 @@ export class LayoutEditor {
       for (const r of this.cuts) x.fillRect(r.x * k, r.y * k, r.w * k, r.h * k);
       return;
     }
+    const cutSel = this.mode === 'cut' ? this.sel : -1;
+    x.globalAlpha = this.mode === 'marker' ? 0.45 : 1;
     this.cuts.forEach((r, i) => {
       const rx = r.x * k, ry = r.y * k, rw = r.w * k, rh = r.h * k;
       x.fillStyle = 'rgba(158,43,37,.42)';
@@ -316,19 +441,37 @@ export class LayoutEditor {
       x.fillStyle = this._hatchPattern();
       x.fillRect(rx, ry, rw, rh);
       x.lineWidth = 1.5 * dpr;
-      x.strokeStyle = i === this.sel ? '#fff' : '#d98a83';
-      x.setLineDash(i === this.sel ? [5 * dpr, 3 * dpr] : []);
+      x.strokeStyle = i === cutSel ? '#fff' : '#d98a83';
+      x.setLineDash(i === cutSel ? [5 * dpr, 3 * dpr] : []);
       x.strokeRect(rx + .5, ry + .5, rw - 1, rh - 1);
       x.setLineDash([]);
-      if (i === this.sel) {
-        const s = 6 * dpr;
-        x.fillStyle = '#fff';
-        for (const [hx, hy] of [[rx, ry], [rx + rw, ry], [rx, ry + rh], [rx + rw, ry + rh],
-          [rx + rw / 2, ry], [rx + rw / 2, ry + rh], [rx, ry + rh / 2], [rx + rw, ry + rh / 2]]) {
-          x.fillRect(hx - s / 2, hy - s / 2, s, s);
-        }
-      }
+      if (i === cutSel) this._handles(rx, ry, rw, rh);
     });
+    x.globalAlpha = 1;
+    if (this.marker) {
+      // the marker box is drawn round it, never over it — you need to see
+      // what you're boxing
+      const r = this.marker;
+      const rx = r.x * k, ry = r.y * k, rw = r.w * k, rh = r.h * k;
+      x.globalAlpha = this.mode === 'marker' ? 1 : 0.6;
+      x.lineWidth = 2 * dpr;
+      x.strokeStyle = '#000';
+      x.strokeRect(rx - 1.5 * dpr, ry - 1.5 * dpr, rw + 3 * dpr, rh + 3 * dpr);
+      x.strokeStyle = '#f2c14e';
+      x.strokeRect(rx - .5 * dpr, ry - .5 * dpr, rw + dpr, rh + dpr);
+      x.globalAlpha = 1;
+      // handles on a box this small would hide the very thing it's round
+      if (this.mode === 'marker' && this.sel === 0 && Math.min(rw, rh) > 28 * dpr) this._handles(rx, ry, rw, rh);
+    }
+  }
+
+  _handles(rx, ry, rw, rh) {
+    const x = this.ctx, s = 6 * (devicePixelRatio || 1);
+    x.fillStyle = '#fff';
+    for (const [hx, hy] of [[rx, ry], [rx + rw, ry], [rx, ry + rh], [rx + rw, ry + rh],
+      [rx + rw / 2, ry], [rx + rw / 2, ry + rh], [rx, ry + rh / 2], [rx + rw, ry + rh / 2]]) {
+      x.fillRect(hx - s / 2, hy - s / 2, s, s);
+    }
   }
 
   _hatchPattern() {

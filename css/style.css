@@ -1518,8 +1518,28 @@ body.placing-paste #paste-hint, body.placing-paste #empty-hint { display: none; 
 .layout-size { font-weight: 600; font-variant-numeric: tabular-nums; }
 .layout-hint { color: var(--text-dim); font-size: .78rem; }
 .layout-stage { display: flex; justify-content: center; background: #000; border: 1px solid var(--border);
-  border-radius: 6px; overflow: hidden; max-height: min(62vh, calc(100vh - 320px)); min-height: 120px; }
+  border-radius: 6px; overflow: hidden; }
 #layout-canvas { display: block; touch-action: none; cursor: crosshair; }
 .layout-tools { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .layout-count { margin-right: auto; color: var(--text-dim); font-size: .84rem; }
 .gm-ico svg { width: 18px; height: 18px; display: block; margin: 0 auto; }
+
+/* player marker (custom games only) */
+#dlg-layout.no-marker .marker-only { display: none !important; }
+#layout-marker { display: flex; align-items: center; gap: 12px; margin: 12px 0 4px; padding: 8px 10px;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; }
+#layout-marker.has { border-color: #6b5a2c; }
+#layout-marker-thumb { flex: none; border-radius: 6px; border: 1px solid var(--border);
+  background: repeating-conic-gradient(#2a2f3a 0 25%, #1a1e26 0 50%) 0 0 / 10px 10px; }
+.lm-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.lm-ttl { font-weight: 600; font-size: .88rem; }
+.lm-sub { font-size: .78rem; color: var(--text-dim); }
+#layout-marker:not(.has) .lm-on, #layout-marker.has .lm-off { display: none; }
+#layout-marker:not(.has) #layout-marker-thumb { display: none; }
+.ll-label { font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); margin-top: 12px; }
+#layout-list { margin-top: 6px; }
+.layout-modes { display: inline-flex; gap: 4px; }
+.layout-modes .btn { padding: 4px 10px; font-size: .8rem; }
+#layout-marker .lm-draw, #layout-marker.drawing .lm-saved, #layout-marker.drawing #layout-marker-del { display: none; }
+#layout-marker.drawing .lm-draw { display: inline; }
+#layout-marker.drawing { border-color: #f2c14e; }
