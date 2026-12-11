@@ -12,7 +12,7 @@ const DB_VERSION = 1;
 
 const BUILTIN_GAME_ID = 'silksong';
 // meta keys that belong to the app, not to any one game
-const GLOBAL_KEYS = new Set(['games', 'currentGame']);
+const GLOBAL_KEYS = new Set(['games', 'currentGame', 'screenLayouts']);
 
 let gameId = BUILTIN_GAME_ID;
 export function setStoreGame(id) { gameId = id || BUILTIN_GAME_ID; }

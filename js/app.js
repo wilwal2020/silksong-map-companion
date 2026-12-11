@@ -12,6 +12,10 @@ import {
   BUILTIN_GAME, START_SIZE, allGames, gameById, loadGames,
   createGame, updateGame, removeGame, currentGameId, setCurrentGameId,
 } from './games.js';
+import {
+  loadLayouts, layouts, saveLayout, deleteLayout, setLayoutOn, replaceLayouts,
+  forgetGameLayouts, layoutForSize, cutBitmap, makeSample, newLayoutId, LayoutEditor,
+} from './screenlayouts.js';
 
 const $ = s => document.querySelector(s);
 
@@ -400,6 +404,18 @@ function openGameMenu() {
     menu.appendChild(row);
   }
   menu.insertAdjacentHTML('beforeend', '<div class="gm-sep"></div>');
+  // a setting of the game that's open: how its full-screen screenshots look
+  const lay = document.createElement('button');
+  lay.className = 'gm-row gm-layouts';
+  const nl = layouts().length;
+  lay.title = 'Mark the parts of a full-screen screenshot that are not map (HUD, legend, prompts) — they are cut out of every map screenshot that size';
+  lay.innerHTML = '<span class="gm-ico">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3 9h18" stroke-dasharray="2 2"/><path d="M16 9v10" stroke-dasharray="2 2"/></svg></span>'
+    + '<span class="gm-name">Screenshot layouts…</span>'
+    + `<span class="gm-sub">${nl ? `${nl} size${nl === 1 ? '' : 's'}` : 'none yet'}</span>`;
+  lay.addEventListener('click', () => openLayoutDialog());
+  menu.appendChild(lay);
   const add = document.createElement('button');
   add.className = 'gm-row gm-new';
   add.innerHTML = '<span class="gm-ico">＋</span><span class="gm-name">New game…</span>';
@@ -474,6 +490,7 @@ async function deleteGame(g) {
     { title: 'Delete this game?', okLabel: 'Delete game' })) return;
   const wasCurrent = g.id === game.id;
   await removeGame(g.id);
+  await forgetGameLayouts(g.id);
   if (wasCurrent) { await setCurrentGameId(BUILTIN_GAME.id); location.reload(); return; }
   toast(`“${g.name}” deleted.`, 'ok');
 }
@@ -1101,7 +1118,7 @@ function forceGlobalScale(rect, bitmap) {
 }
 
 async function handleMapScreenshot(blob) {
-  const bitmap = await createImageBitmap(blob);
+  const bitmap = await mapBitmap(blob);
   const marker = detectPlayerMarker(bitmap);
   const markerScale = marker ? MARKER_MAP_HEIGHT / marker.h : null;
 
@@ -1216,7 +1233,7 @@ async function handleEnvScreenshot(blob) {
 }
 
 async function handleFullMap(blob) {
-  const bitmap = await createImageBitmap(blob);
+  const bitmap = await mapBitmap(blob);
   const marker = detectPlayerMarker(bitmap);
   const markerScale = marker ? MARKER_MAP_HEIGHT / marker.h : null;
 
@@ -2294,7 +2311,7 @@ async function tryPlaceOnPaste(blob) {
 // Resolves with null once the paste has been dealt with, or with
 // { bitmap, start, tried } for the place flow to carry on from.
 async function placeOnPaste(blob) {
-  const bitmap = await createImageBitmap(blob);
+  const bitmap = await mapBitmap(blob);
   const start = startRectFor(bitmap);
   // float it over the map while we look, the same as a screenshot being
   // located in Silksong — so it never just appears somewhere; you watch it
@@ -2337,7 +2354,7 @@ async function handleManualPlace(blob, pre = null) {
 }
 
 async function manualPlace(blob, pre = null) {
-  const bitmap = pre ? pre.bitmap : await createImageBitmap(blob);
+  const bitmap = pre ? pre.bitmap : await mapBitmap(blob);
   $('#empty-hint').classList.add('hidden');
   let start = pre ? pre.start : startRectFor(bitmap);
 
@@ -2438,9 +2455,244 @@ function takeHeldShot() {
   return blob;
 }
 
+// ------------------------------------------------------- screenshot layouts
+
+// Every map screenshot comes through here on its way to being decoded. When it
+// is the exact size of a layout you set up (see screenlayouts.js), the parts
+// you marked as UI are cut out of it first. Only MAP pastes come this way — a
+// picture for a pin is the same full-screen size, and keeps all of itself.
+let lastMapShot = null;   // the last map screenshot, uncut — "use my last one"
+
+async function mapBitmap(blob) {
+  lastMapShot = blob;
+  const { bitmap, layout } = await cutBitmap(await createImageBitmap(blob));
+  if (layout) {
+    const n = layout.cuts.length;
+    toast(`Cut out ${n} part${n === 1 ? '' : 's'} of the screen — your ${fmtSize(layout.w, layout.h)} layout.`);
+  }
+  return bitmap;
+}
+
+let layoutEditor = null;
+// what the editor holds: { id, w, h, cuts, on, sample, img, fresh, saved }
+//   img   = what is drawn (the bitmap of the example)
+//   fresh = a newly pasted example not yet shrunk into `sample`
+//   saved = the layout is in the list already
+let layoutDraft = null;
+let layoutDirty = false;
+
+function fmtSize(w, h) { return `${w} × ${h}`; }
+
+async function openLayoutDialog() {
+  closeGameMenu();
+  if (!layoutEditor) {
+    layoutEditor = new LayoutEditor($('#layout-canvas'), {
+      onChange: () => { layoutDirty = true; syncLayoutTools(); },
+    });
+  }
+  $('#layout-game').textContent = game.name;
+  setLayoutDraft(null);
+  $('#dlg-layout').showModal();
+  // open straight onto your first layout if there is one
+  const list = layouts();
+  if (list.length) await editLayout(list[0]);
+}
+
+function setLayoutDraft(d) {
+  // the editor lets go of the old example before it is freed — a redraw of a
+  // closed bitmap throws
+  if (!d) layoutEditor.load(null, 0, 0, []);
+  if (layoutDraft && layoutDraft.img && layoutDraft.img !== d?.img) layoutDraft.img.close?.();
+  layoutDraft = d;
+  layoutDirty = false;
+  layoutEditor.preview = false;
+  $('#layout-preview').classList.remove('active');
+  $('#layout-pick').classList.toggle('hidden', !!d);
+  $('#layout-edit').classList.toggle('hidden', !d);
+  if (d) {
+    $('#layout-size').textContent = fmtSize(d.w, d.h);
+    layoutEditor.load(d.img, d.w, d.h, d.cuts || []);
+  } else {
+    // offer the screenshot you just pasted
+    const btn = $('#layout-use-last');
+    btn.classList.add('hidden');
+    if (lastMapShot) {
+      createImageBitmap(lastMapShot).then(b => {
+        const has = layoutForSize(b.width, b.height);
+        btn.querySelector('span').textContent = `Use my last screenshot (${fmtSize(b.width, b.height)}`
+          + (has ? ' — already set up)' : ')');
+        btn.classList.remove('hidden');
+        b.close?.();
+      }).catch(() => {});
+    }
+  }
+  renderLayoutList();
+  syncLayoutTools();
+}
+
+function syncLayoutTools() {
+  const d = layoutDraft;
+  const n = layoutEditor ? layoutEditor.cuts.length : 0;
+  $('#layout-count').textContent = !d ? ''
+    : n ? `${n} part${n === 1 ? '' : 's'} cut out` : 'Nothing cut out yet';
+  $('#layout-del-box').disabled = !d || layoutEditor.sel < 0;
+  $('#layout-clear').disabled = !d || !n;
+  $('#btn-layout-save').disabled = !d || !n || (d.saved && !layoutDirty);
+  $('#btn-layout-save').textContent = d && d.saved ? 'Save changes' : 'Save layout';
+}
+
+// unsaved boxes are worth one question before they're thrown away
+async function layoutMayLeave() {
+  if (!layoutDraft || !layoutDirty) return true;
+  return confirmDialog('The boxes you drew on this layout have not been saved.',
+    { title: 'Discard changes?', okLabel: 'Discard' });
+}
+
+async function editLayout(l) {
+  if (layoutDraft && layoutDraft.id === l.id) return;
+  if (!await layoutMayLeave()) return;
+  let img = null;
+  try { img = await createImageBitmap(l.sample); } catch {}
+  if (!img) {
+    // no example to show — draw the boxes on a blank of the right size
+    const c = document.createElement('canvas');
+    c.width = l.w; c.height = l.h;
+    const x = c.getContext('2d');
+    x.fillStyle = '#0b0d12'; x.fillRect(0, 0, l.w, l.h);
+    img = await createImageBitmap(c);
+  }
+  setLayoutDraft({ ...l, cuts: l.cuts.map(r => ({ ...r })), img, fresh: null, saved: true });
+}
+
+// a new example: pasted, dropped, chosen as a file, or your last screenshot
+async function layoutTakeExample(blob) {
+  if (!await layoutMayLeave()) return;
+  let img;
+  try { img = await createImageBitmap(blob); } catch {
+    toast('That doesn’t look like an image.', 'error');
+    return;
+  }
+  const had = layoutForSize(img.width, img.height);
+  if (had) {
+    // the same size IS the same layout — the new picture replaces the
+    // example, and the boxes you drew stay
+    setLayoutDraft({ ...had, cuts: had.cuts.map(r => ({ ...r })), img, fresh: img, saved: true });
+    layoutDirty = true;
+    syncLayoutTools();
+    toast(`You already have a ${fmtSize(img.width, img.height)} layout — here are its boxes on this screenshot.`);
+    return;
+  }
+  setLayoutDraft({ id: newLayoutId(), w: img.width, h: img.height, cuts: [], on: true,
+    sample: null, img, fresh: img, saved: false });
+  layoutDirty = true;
+  syncLayoutTools();
+}
+
+async function saveLayoutDraft() {
+  const d = layoutDraft;
+  if (!d) return;
+  const cuts = layoutEditor.cuts.filter(r => r.w > 0 && r.h > 0).map(r => ({ ...r }));
+  if (!cuts.length) return;
+  const sample = d.fresh ? await makeSample(d.fresh) : d.sample;
+  await saveLayout({ id: d.id, w: d.w, h: d.h, cuts, on: d.on !== false, sample });
+  d.saved = true; d.fresh = null; d.sample = sample; d.cuts = cuts;
+  layoutDirty = false;
+  renderLayoutList();
+  syncLayoutTools();
+  toast(`Saved. Map screenshots that are exactly ${fmtSize(d.w, d.h)} now have `
+    + `${cuts.length === 1 ? 'that part' : `those ${cuts.length} parts`} cut out.`, 'ok');
+}
+
+function renderLayoutList() {
+  const box = $('#layout-list');
+  box.innerHTML = '';
+  for (const l of layouts()) {
+    const row = document.createElement('div');
+    row.className = 'll-row' + (layoutDraft && layoutDraft.id === l.id ? ' on' : '')
+      + (l.on === false ? ' off' : '');
+    const pick = document.createElement('button');
+    pick.className = 'll-pick';
+    pick.innerHTML = `<span class="ll-size">${fmtSize(l.w, l.h)}</span>`
+      + `<span class="ll-sub">${l.on === false ? 'off' : `${l.cuts.length} cut`}</span>`;
+    pick.title = 'Edit this layout';
+    pick.addEventListener('click', () => editLayout(l));
+    const tog = document.createElement('label');
+    tog.className = 'll-toggle';
+    tog.title = l.on === false ? 'Off — screenshots of this size go onto the map whole' : 'On — uncheck to turn it off without deleting it';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = l.on !== false;
+    cb.addEventListener('change', async () => {
+      await setLayoutOn(l.id, cb.checked);
+      if (layoutDraft && layoutDraft.id === l.id) layoutDraft.on = cb.checked;
+      renderLayoutList();
+    });
+    tog.appendChild(cb);
+    const del = document.createElement('button');
+    del.className = 'll-del';
+    del.textContent = '✕';
+    del.title = 'Delete this layout';
+    del.addEventListener('click', async () => {
+      if (!await confirmDialog(`Screenshots that are ${fmtSize(l.w, l.h)} will go onto the map whole again.`,
+        { title: 'Delete this layout?', okLabel: 'Delete layout' })) return;
+      await deleteLayout(l.id);
+      if (layoutDraft && layoutDraft.id === l.id) { layoutDirty = false; setLayoutDraft(null); }
+      else renderLayoutList();
+    });
+    row.append(pick, tog, del);
+    box.appendChild(row);
+  }
+  const add = document.createElement('button');
+  add.className = 'll-row ll-new' + (layoutDraft ? '' : ' on');
+  add.innerHTML = '<span class="ll-size">＋ New layout</span>';
+  add.addEventListener('click', async () => {
+    if (!layoutDraft) return;
+    if (await layoutMayLeave()) setLayoutDraft(null);
+  });
+  box.appendChild(add);
+}
+
+async function closeLayoutDialog() {
+  if (!await layoutMayLeave()) return;
+  setLayoutDraft(null);
+  closeDialog('#dlg-layout');
+}
+
+$('#dlg-layout').addEventListener('cancel', e => { e.preventDefault(); closeLayoutDialog(); });
+$('#btn-layout-close').addEventListener('click', () => closeLayoutDialog());
+$('#btn-layout-save').addEventListener('click', () => saveLayoutDraft());
+$('#layout-choose').addEventListener('click', () => $('#layout-file').click());
+$('#layout-another').addEventListener('click', () => $('#layout-file').click());
+$('#layout-file').addEventListener('change', e => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (f) layoutTakeExample(f);
+});
+$('#layout-use-last').addEventListener('click', () => { if (lastMapShot) layoutTakeExample(lastMapShot); });
+$('#layout-del-box').addEventListener('click', () => layoutEditor.remove());
+$('#layout-clear').addEventListener('click', () => layoutEditor.clear());
+$('#layout-preview').addEventListener('click', e => {
+  layoutEditor.preview = !layoutEditor.preview;
+  e.currentTarget.classList.toggle('active', layoutEditor.preview);
+  layoutEditor.render();
+});
+$('#layout-canvas').addEventListener('pointerup', () => syncLayoutTools());
+$('#dlg-layout').addEventListener('keydown', e => {
+  if (!layoutDraft || e.target.closest('input, textarea')) return;
+  if ((e.key === 'Delete' || e.key === 'Backspace') && layoutEditor.sel >= 0) {
+    e.preventDefault();
+    layoutEditor.remove();
+  }
+});
+
 let currentPaste = null; // { blob, url } while the type chooser is open
 
 function routePaste(blob) {
+  // setting up a screenshot layout: the paste is its example
+  if ($('#dlg-layout').open) {
+    layoutTakeExample(blob);
+    return;
+  }
   // one screenshot at a time while one is being positioned by hand
   if (view.placement) {
     toast('Finish placing the current screenshot first.');
@@ -2708,6 +2960,10 @@ async function exportAll() {
     bgColor,
     customCats: customCategories(),
     catOrder: currentOrder(),
+    // how this game's full-screen screenshots look (see screenlayouts.js)
+    screenLayouts: await Promise.all(layouts().map(async l => ({
+      ...l, sample: l.sample ? await blobToDataURL(l.sample) : null,
+    }))),
     pins: await Promise.all(allPins.map(async p => ({
       ...p,
       img: p.img ? await blobToDataURL(p.img) : null,
@@ -2794,6 +3050,12 @@ async function importAll(file) {
 
   setCustomCategories(data.customCats || []);
   setOrder(data.catOrder || []);
+  // an older backup has no layouts, and then the ones set up here stay
+  if (Array.isArray(data.screenLayouts)) {
+    await replaceLayouts(await Promise.all(data.screenLayouts.map(async l => ({
+      ...l, sample: l.sample ? await dataURLToBlob(l.sample) : null,
+    }))));
+  }
   await persistCats();
   for (const c of categories()) pins.filter.add(c.id);
   soloReturn = null; soloedId = null;
@@ -3711,6 +3973,7 @@ async function init() {
   await loadGames();
   game = gameById(await currentGameId());
   setStoreGame(game.id);
+  await loadLayouts(game.id);
 
   if (game.builtin) {
     mapImage = await loadImage('assets/map.png');

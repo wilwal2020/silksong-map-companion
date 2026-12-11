@@ -424,6 +424,41 @@
 </dialog>
 
 <!-- generic confirm -->
+<!-- screenshot layouts: which parts of a full-screen screenshot are not map -->
+<dialog id="dlg-layout">
+  <h2>Screenshot layouts <span class="layout-game-tag">· <span id="layout-game"></span></span></h2>
+  <p class="await-sub">A full-screen screenshot has the game’s UI in it too. Draw boxes over everything that isn’t map — they’re cut out of every map screenshot of exactly that size. Pictures for pins are left whole.</p>
+  <div id="layout-list"></div>
+  <div id="layout-pick" class="layout-drop">
+    <div class="ld-ico">🖼️</div>
+    <div class="ld-ttl">Paste a full-screen screenshot of the map screen</div>
+    <div class="ld-sub"><span class="kbd">Ctrl + V</span> or drop it here — its size becomes the layout’s size</div>
+    <div class="ld-btns">
+      <button id="layout-use-last" class="btn primary hidden"><span>Use my last screenshot</span></button>
+      <button id="layout-choose" class="btn">Choose a file…</button>
+    </div>
+  </div>
+  <div id="layout-edit" class="hidden">
+    <div class="layout-head">
+      <span id="layout-size" class="layout-size"></span>
+      <span class="layout-hint">Drag to cover each part that isn’t map · drag a box to move it, its edges to resize · right-click or <span class="kbd">Del</span> removes it</span>
+    </div>
+    <div class="layout-stage"><canvas id="layout-canvas"></canvas></div>
+    <div class="layout-tools">
+      <span id="layout-count" class="layout-count"></span>
+      <button id="layout-preview" class="btn" title="Show what goes onto the map — the cut parts become see-through">Preview</button>
+      <button id="layout-del-box" class="btn">Delete box</button>
+      <button id="layout-clear" class="btn">Clear all</button>
+      <button id="layout-another" class="btn subtle" title="Swap the example for another screenshot">Other screenshot…</button>
+    </div>
+  </div>
+  <div class="dlg-actions">
+    <button id="btn-layout-save" class="btn primary" disabled>Save layout</button>
+    <button id="btn-layout-close" class="btn">Close</button>
+  </div>
+</dialog>
+<input type="file" id="layout-file" accept="image/*" class="hidden">
+
 <dialog id="dlg-confirm">
   <h2 id="confirm-title">Are you sure?</h2>
   <p id="confirm-text" class="await-sub"></p>
