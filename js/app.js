@@ -2511,13 +2511,25 @@ async function refreshPreparedMarker() {
   }
 }
 
+// The dialog has two tabs, each with a screenshot of its own:
+//   Map           — the layouts: example screenshots with the UI boxed to cut
+//   Player marker — any screenshot with your marker in it, and the box round it
+// (Silksong only has the first: it finds Hornet's marker by itself.)
+let layoutTab = 'map';
+
 let layoutEditor = null;
-// what the editor holds: { id, w, h, cuts, on, sample, img, fresh, saved }
+// what the map editor holds: { id, w, h, cuts, on, sample, img, fresh, saved }
 //   img   = what is drawn (the bitmap of the example)
 //   fresh = a newly pasted example not yet shrunk into `sample`
 //   saved = the layout is in the list already
 let layoutDraft = null;
 let layoutDirty = false;
+
+let markerEditor = null;
+// what the marker editor holds: { img, w, h, shot } — shot is the screenshot
+// as a Blob, kept with the marker once it's saved
+let markerDraft = null;
+let markerDirty = false;
 
 function fmtSize(w, h) { return `${w} × ${h}`; }
 
@@ -2525,24 +2537,50 @@ async function openLayoutDialog() {
   closeGameMenu();
   if (!layoutEditor) {
     layoutEditor = new LayoutEditor($('#layout-canvas'), {
-      onChange: () => {
-        layoutDirty = true;
-        syncLayoutTools();
-        if (layoutEditor.mode === 'marker') renderMarkerCard();
-      },
+      onChange: () => { layoutDirty = true; syncLayoutTools(); },
     });
+    markerEditor = new LayoutEditor($('#marker-canvas'), {
+      onChange: () => { markerDirty = true; syncMarkerTools(); renderMarkerCard(); },
+    });
+    markerEditor.setMode('marker');
   }
   $('#layout-game').textContent = game.name;
-  // Silksong finds Hornet's marker by itself; the marker tool is for the rest
   $('#dlg-layout').classList.toggle('no-marker', !!game.builtin);
-  setLayoutTool('cut');
+  setLayoutTab('map');
   setLayoutDraft(null);
-  renderMarkerCard();
+  setMarkerDraft(null);
   $('#dlg-layout').showModal();
-  // open straight onto your first layout if there is one
+  // open straight onto your first layout, and the marker you saved, if any
   const list = layouts();
   if (list.length) await editLayout(list[0]);
+  if (!game.builtin) await loadSavedMarker();
 }
+
+function setLayoutTab(t) {
+  if (game.builtin) t = 'map';
+  layoutTab = t;
+  $('#layout-tab-map').classList.toggle('active', t === 'map');
+  $('#layout-tab-marker').classList.toggle('active', t === 'marker');
+  $('#layout-pane-map').classList.toggle('hidden', t !== 'map');
+  $('#layout-pane-marker').classList.toggle('hidden', t !== 'marker');
+  // the canvas sizes itself to what's round it: now that its pane shows
+  (t === 'map' ? layoutEditor : markerEditor)?.render();
+  syncSaveButton();
+}
+
+// "use my last screenshot", on whichever drop zone is showing
+function offerLastShot(btn, hasLabel) {
+  btn.classList.add('hidden');
+  if (!lastMapShot) return;
+  createImageBitmap(lastMapShot).then(b => {
+    const extra = hasLabel ? hasLabel(b.width, b.height) : '';
+    btn.querySelector('span').textContent = `Use my last screenshot (${fmtSize(b.width, b.height)}${extra})`;
+    btn.classList.remove('hidden');
+    b.close?.();
+  }).catch(() => {});
+}
+
+// ------------------------------------------------------------ the map tab
 
 function setLayoutDraft(d) {
   // the editor lets go of the old example before it is freed — a redraw of a
@@ -2557,90 +2595,35 @@ function setLayoutDraft(d) {
   $('#layout-edit').classList.toggle('hidden', !d);
   if (d) {
     $('#layout-size').textContent = fmtSize(d.w, d.h);
-    layoutEditor.load(d.img, d.w, d.h, d.cuts || [], null);
+    layoutEditor.load(d.img, d.w, d.h, d.cuts || []);
   } else {
-    // offer the screenshot you just pasted
-    const btn = $('#layout-use-last');
-    btn.classList.add('hidden');
-    if (lastMapShot) {
-      createImageBitmap(lastMapShot).then(b => {
-        const has = layoutForSize(b.width, b.height);
-        btn.querySelector('span').textContent = `Use my last screenshot (${fmtSize(b.width, b.height)}`
-          + (has ? ' — already set up)' : ')');
-        btn.classList.remove('hidden');
-        b.close?.();
-      }).catch(() => {});
-    }
+    offerLastShot($('#layout-use-last'), (w, h) => (layoutForSize(w, h) ? ' — already set up' : ''));
   }
   renderLayoutList();
   syncLayoutTools();
-  renderMarkerCard();
 }
 
 function syncLayoutTools() {
   const d = layoutDraft;
   const n = layoutEditor ? layoutEditor.cuts.length : 0;
-  const mk = layoutEditor && layoutEditor.marker;
-  const markerMode = layoutEditor && layoutEditor.mode === 'marker';
   $('#layout-count').textContent = !d ? ''
-    : markerMode ? (mk ? 'Marker boxed — save to keep it' : 'Draw a box round your player marker')
     : n ? `${n} part${n === 1 ? '' : 's'} cut out` : 'Nothing cut out yet';
   $('#layout-del-box').disabled = !d || layoutEditor.sel < 0;
   $('#layout-clear').disabled = !d || !n;
-  $('#layout-clear').classList.toggle('hidden', !!markerMode);
-  $('#btn-layout-save').disabled = !d || !layoutDirty || !(n || mk);
-  $('#btn-layout-save').textContent = mk && !n ? 'Save marker' : d && d.saved ? 'Save changes' : 'Save';
+  syncSaveButton();
 }
 
-function setLayoutTool(mode) {
-  if (layoutEditor) layoutEditor.setMode(mode);
-  $('#layout-tool-cut').classList.toggle('active', mode === 'cut');
-  $('#layout-tool-marker').classList.toggle('active', mode === 'marker');
-  $('#layout-hint').textContent = mode === 'marker'
-    ? 'Draw a snug box round your player marker, on a spot where nothing else touches it · drag it to move, its edges to resize'
-    : 'Drag to cover each part that isn’t map · drag a box to move it, its edges to resize · right-click or Del removes it';
-  syncLayoutTools();
-}
-
-// the saved marker, as the finder sees it: only the pixels it took to be
-// marker, on a checkerboard — so a box that caught a bit of wall shows it
-//
-// While you're boxing one it shows that box instead, before it is saved — the
-// marker is a few pixels on the full screenshot, and this is the close-up.
-let markerCardSeq = 0;
-async function renderMarkerCard() {
-  const seq = ++markerCardSeq;
-  const card = $('#layout-marker');
-  const mbox = layoutEditor && layoutDraft && layoutEditor.marker;
-  const drawing = !!(mbox && mbox.w > 0 && mbox.h > 0);
-  let m = playerMarker();
-  try {
-    if (drawing) {
-      const c = await cropMarker(layoutDraft.img, layoutDraft.w, layoutDraft.h, mbox);
-      m = { png: c.blob, box: c.box };
-    }
-  } catch { m = null; }
-  if (seq !== markerCardSeq) return;          // a newer one is on its way
-  card.classList.toggle('has', !!m);
-  card.classList.toggle('drawing', drawing);
-  const cv = $('#layout-marker-thumb');
-  const x = cv.getContext('2d');
-  x.clearRect(0, 0, cv.width, cv.height);
-  if (!m) return;
-  try {
-    const p = prepareMarker(await createImageBitmap(m.png), m.box);
-    if (seq !== markerCardSeq) return;
-    const k = Math.min(cv.width / p.width, cv.height / p.height);
-    const w = p.width * k, h = p.height * k;
-    const t = document.createElement('canvas');
-    t.width = p.width; t.height = p.height;
-    const tx = t.getContext('2d');
-    tx.drawImage(p.img, 0, 0);
-    tx.globalCompositeOperation = 'destination-in';
-    tx.drawImage(p.mask, 0, 0);
-    x.imageSmoothingEnabled = false;
-    x.drawImage(t, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
-  } catch {}
+// one Save, for the tab that's showing
+function syncSaveButton() {
+  const btn = $('#btn-layout-save');
+  if (layoutTab === 'marker') {
+    btn.disabled = !markerDraft || !markerDirty || !markerEditor.marker;
+    btn.textContent = 'Save marker';
+  } else {
+    const n = layoutEditor ? layoutEditor.cuts.length : 0;
+    btn.disabled = !layoutDraft || !layoutDirty || !n;
+    btn.textContent = layoutDraft && layoutDraft.saved ? 'Save changes' : 'Save layout';
+  }
 }
 
 // unsaved boxes are worth one question before they're thrown away
@@ -2693,25 +2676,8 @@ async function layoutTakeExample(blob) {
 async function saveLayoutDraft() {
   const d = layoutDraft;
   if (!d) return;
-  // the player marker belongs to the game, not to this screen size: it's cut
-  // out of the example (at its full size) and kept on its own
-  const mbox = layoutEditor.marker;
-  if (mbox && mbox.w > 0 && mbox.h > 0) {
-    const { blob, box } = await cropMarker(d.img, d.w, d.h, mbox);
-    await savePlayerMarker({ png: blob, box, w: d.w, h: d.h });
-    await refreshPreparedMarker();
-    layoutEditor.marker = null;
-    layoutEditor.sel = -1;
-    layoutEditor.render();
-    renderMarkerCard();
-    toast('Player marker saved. Pins now drop onto it by themselves after you place a screenshot.', 'ok');
-  }
   const cuts = layoutEditor.cuts.filter(r => r.w > 0 && r.h > 0).map(r => ({ ...r }));
-  if (!cuts.length) {
-    layoutDirty = false;
-    syncLayoutTools();
-    return;
-  }
+  if (!cuts.length) return;
   const sample = d.fresh ? await makeSample(d.fresh) : d.sample;
   await saveLayout({ id: d.id, w: d.w, h: d.h, cuts, on: d.on !== false, sample });
   d.saved = true; d.fresh = null; d.sample = sample; d.cuts = cuts;
@@ -2771,33 +2737,159 @@ function renderLayoutList() {
   box.appendChild(add);
 }
 
+// --------------------------------------------------------- the marker tab
+
+function setMarkerDraft(d, box = null) {
+  if (!d) markerEditor.load(null, 0, 0, []);
+  if (markerDraft && markerDraft.img && markerDraft.img !== d?.img) markerDraft.img.close?.();
+  markerDraft = d;
+  markerDirty = false;
+  $('#marker-pick').classList.toggle('hidden', !!d);
+  $('#marker-edit').classList.toggle('hidden', !d);
+  if (d) {
+    $('#marker-size').textContent = fmtSize(d.w, d.h);
+    markerEditor.load(d.img, d.w, d.h, [], box);
+  } else {
+    offerLastShot($('#marker-use-last'));
+  }
+  syncMarkerTools();
+  renderMarkerCard();
+}
+
+// the saved marker on the screenshot it was boxed on. One saved before the
+// tab existed kept only its close-up — that close-up stands in for it.
+async function loadSavedMarker() {
+  const m = playerMarker();
+  if (!m) return setMarkerDraft(null);
+  const shot = m.shot || m.png;
+  let img;
+  try { img = await createImageBitmap(shot); } catch { return setMarkerDraft(null); }
+  setMarkerDraft({ img, w: img.width, h: img.height, shot }, m.shot && m.at ? m.at : m.box);
+}
+
+function syncMarkerTools() {
+  const has = !!(markerEditor && markerEditor.marker);
+  $('#marker-count').textContent = !markerDraft ? ''
+    : !has ? 'Click your player marker'
+    : markerDirty ? 'Marker boxed — save to keep it' : 'Saved';
+  $('#marker-del-box').disabled = !has;
+  $('#layout-tab-marker-dot').classList.toggle('hidden', !playerMarker());
+  syncSaveButton();
+}
+
+async function markerMayLeave() {
+  if (!markerDraft || !markerDirty) return true;
+  return confirmDialog('The box you drew round your player marker has not been saved.',
+    { title: 'Discard changes?', okLabel: 'Discard' });
+}
+
+async function markerTakeShot(blob) {
+  if (!await markerMayLeave()) return;
+  let img;
+  try { img = await createImageBitmap(blob); } catch {
+    toast('That doesn’t look like an image.', 'error');
+    return;
+  }
+  setMarkerDraft({ img, w: img.width, h: img.height, shot: blob });
+}
+
+async function saveMarkerDraft() {
+  const d = markerDraft;
+  const mbox = markerEditor.marker;
+  if (!d || !mbox || !(mbox.w > 0 && mbox.h > 0)) return;
+  // the close-up the finder uses is cut from the screenshot at its full size
+  const { blob, box } = await cropMarker(d.img, d.w, d.h, mbox);
+  await savePlayerMarker({ png: blob, box, w: d.w, h: d.h, shot: d.shot, at: { ...mbox } });
+  await refreshPreparedMarker();
+  markerDirty = false;
+  syncMarkerTools();
+  renderMarkerCard();
+  toast('Player marker saved. Pins now drop onto it by themselves after you place a screenshot.', 'ok');
+}
+
+// the marker, as the finder sees it: only the pixels it took to be marker,
+// on a checkerboard — so a box that caught a bit of wall shows it
+//
+// While you're boxing one it shows that box instead, before it is saved — the
+// marker is a few pixels on the full screenshot, and this is the close-up.
+let markerCardSeq = 0;
+async function renderMarkerCard() {
+  const seq = ++markerCardSeq;
+  const card = $('#layout-marker');
+  const mbox = markerEditor && markerDraft && markerEditor.marker;
+  const drawing = !!(markerDirty && mbox && mbox.w > 0 && mbox.h > 0);
+  let m = playerMarker();
+  try {
+    if (drawing) {
+      const c = await cropMarker(markerDraft.img, markerDraft.w, markerDraft.h, mbox);
+      m = { png: c.blob, box: c.box };
+    }
+  } catch { m = null; }
+  if (seq !== markerCardSeq) return;          // a newer one is on its way
+  card.classList.toggle('has', !!m);
+  card.classList.toggle('drawing', drawing);
+  const cv = $('#layout-marker-thumb');
+  const x = cv.getContext('2d');
+  x.clearRect(0, 0, cv.width, cv.height);
+  if (!m) return;
+  try {
+    const p = prepareMarker(await createImageBitmap(m.png), m.box);
+    if (seq !== markerCardSeq) return;
+    const k = Math.min(cv.width / p.width, cv.height / p.height);
+    const w = p.width * k, h = p.height * k;
+    const t = document.createElement('canvas');
+    t.width = p.width; t.height = p.height;
+    const tx = t.getContext('2d');
+    tx.drawImage(p.img, 0, 0);
+    tx.globalCompositeOperation = 'destination-in';
+    tx.drawImage(p.mask, 0, 0);
+    x.imageSmoothingEnabled = false;
+    x.drawImage(t, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
+  } catch {}
+}
+
+// ------------------------------------------------------------------ both
+
 async function closeLayoutDialog() {
   if (!await layoutMayLeave()) return;
+  if (!await markerMayLeave()) return;
   setLayoutDraft(null);
+  setMarkerDraft(null);
   closeDialog('#dlg-layout');
+}
+
+// a screenshot pasted, dropped or chosen goes to the tab that's showing
+function layoutTakeImage(blob) {
+  if (layoutTab === 'marker') markerTakeShot(blob);
+  else layoutTakeExample(blob);
 }
 
 $('#dlg-layout').addEventListener('cancel', e => { e.preventDefault(); closeLayoutDialog(); });
 $('#btn-layout-close').addEventListener('click', () => closeLayoutDialog());
-$('#btn-layout-save').addEventListener('click', () => saveLayoutDraft());
-$('#layout-choose').addEventListener('click', () => $('#layout-file').click());
-$('#layout-another').addEventListener('click', () => $('#layout-file').click());
+$('#btn-layout-save').addEventListener('click', () => {
+  if (layoutTab === 'marker') saveMarkerDraft(); else saveLayoutDraft();
+});
+$('#layout-tab-map').addEventListener('click', () => setLayoutTab('map'));
+$('#layout-tab-marker').addEventListener('click', () => setLayoutTab('marker'));
+for (const id of ['#layout-choose', '#layout-another', '#marker-choose', '#marker-another']) {
+  $(id).addEventListener('click', () => $('#layout-file').click());
+}
 $('#layout-file').addEventListener('change', e => {
   const f = e.target.files && e.target.files[0];
   e.target.value = '';
-  if (f) layoutTakeExample(f);
+  if (f) layoutTakeImage(f);
 });
 $('#layout-use-last').addEventListener('click', () => { if (lastMapShot) layoutTakeExample(lastMapShot); });
+$('#marker-use-last').addEventListener('click', () => { if (lastMapShot) markerTakeShot(lastMapShot); });
 $('#layout-del-box').addEventListener('click', () => layoutEditor.remove());
 $('#layout-clear').addEventListener('click', () => layoutEditor.clear());
-$('#layout-tool-cut').addEventListener('click', () => setLayoutTool('cut'));
-$('#layout-tool-marker').addEventListener('click', () => setLayoutTool('marker'));
+$('#marker-del-box').addEventListener('click', () => markerEditor.remove());
 $('#layout-marker-del').addEventListener('click', async () => {
   if (!await confirmDialog('Pins will go back to asking you to click your player’s spot.',
     { title: 'Forget your player marker?', okLabel: 'Forget it' })) return;
   await deletePlayerMarker();
   await refreshPreparedMarker();
-  renderMarkerCard();
+  setMarkerDraft(null);
 });
 $('#layout-preview').addEventListener('click', e => {
   layoutEditor.preview = !layoutEditor.preview;
@@ -2805,20 +2897,23 @@ $('#layout-preview').addEventListener('click', e => {
   layoutEditor.render();
 });
 $('#layout-canvas').addEventListener('pointerup', () => syncLayoutTools());
+$('#marker-canvas').addEventListener('pointerup', () => syncMarkerTools());
 $('#dlg-layout').addEventListener('keydown', e => {
-  if (!layoutDraft || e.target.closest('input, textarea')) return;
-  if ((e.key === 'Delete' || e.key === 'Backspace') && layoutEditor.sel >= 0) {
+  if (e.target.closest('input, textarea')) return;
+  const ed = layoutTab === 'marker' ? markerEditor : layoutEditor;
+  const has = layoutTab === 'marker' ? markerDraft : layoutDraft;
+  if (has && (e.key === 'Delete' || e.key === 'Backspace') && ed.sel >= 0) {
     e.preventDefault();
-    layoutEditor.remove();
+    ed.remove();
   }
 });
 
 let currentPaste = null; // { blob, url } while the type chooser is open
 
 function routePaste(blob) {
-  // setting up a screenshot layout: the paste is its example
+  // in Screenshot setup: the paste is the open tab's screenshot
   if ($('#dlg-layout').open) {
-    layoutTakeExample(blob);
+    layoutTakeImage(blob);
     return;
   }
   // one screenshot at a time while one is being positioned by hand
@@ -3093,7 +3188,8 @@ async function exportAll() {
       ...l, sample: l.sample ? await blobToDataURL(l.sample) : null,
     }))),
     playerMarker: playerMarker()
-      ? { ...playerMarker(), png: await blobToDataURL(playerMarker().png) } : null,
+      ? { ...playerMarker(), png: await blobToDataURL(playerMarker().png),
+          shot: playerMarker().shot ? await blobToDataURL(playerMarker().shot) : null } : null,
     pins: await Promise.all(allPins.map(async p => ({
       ...p,
       img: p.img ? await blobToDataURL(p.img) : null,
@@ -3187,7 +3283,8 @@ async function importAll(file) {
     }))));
   }
   if (data.playerMarker && data.playerMarker.png) {
-    await savePlayerMarker({ ...data.playerMarker, png: await dataURLToBlob(data.playerMarker.png) });
+    await savePlayerMarker({ ...data.playerMarker, png: await dataURLToBlob(data.playerMarker.png),
+      shot: data.playerMarker.shot ? await dataURLToBlob(data.playerMarker.shot) : null });
     await refreshPreparedMarker();
   }
   await persistCats();

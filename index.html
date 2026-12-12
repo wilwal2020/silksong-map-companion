@@ -428,46 +428,75 @@
      and (custom games) what the player marker looks like -->
 <dialog id="dlg-layout">
   <h2>Screenshot setup <span class="layout-game-tag">· <span id="layout-game"></span></span></h2>
-  <p class="await-sub">A full-screen screenshot has the game’s UI in it too. Draw boxes over everything that isn’t map — they’re cut out of every map screenshot of exactly that size. Pictures for pins are left whole.<span class="marker-only"> Box your player marker too, and pins drop onto it by themselves.</span></p>
-  <div id="layout-marker" class="marker-only">
-    <canvas id="layout-marker-thumb" width="96" height="64"></canvas>
-    <div class="lm-text">
-      <span class="lm-ttl">Player marker</span>
-      <span class="lm-sub lm-on lm-saved">Found on every screenshot you place — the pin drops onto it.</span>
-      <span class="lm-sub lm-draw">This close-up is what it will look for — only the lit part counts. Save to keep it.</span>
-      <span class="lm-sub lm-off">None yet — open a screenshot below, pick <b>📍 Player marker</b> and box it.</span>
-    </div>
-    <button id="layout-marker-del" class="ll-del lm-on" title="Forget the player marker">✕</button>
+  <div class="layout-tabs marker-only" role="tablist">
+    <button id="layout-tab-map" class="layout-tab active" role="tab">🗺 Map</button>
+    <button id="layout-tab-marker" class="layout-tab" role="tab">📍 Player marker <span id="layout-tab-marker-dot" class="lt-dot hidden"></span></button>
   </div>
-  <div class="ll-label">Layouts</div>
-  <div id="layout-list"></div>
-  <div id="layout-pick" class="layout-drop">
-    <div class="ld-ico">🖼️</div>
-    <div class="ld-ttl">Paste a full-screen screenshot of the map screen</div>
-    <div class="ld-sub"><span class="kbd">Ctrl + V</span> or drop it here — its size becomes the layout’s size</div>
-    <div class="ld-btns">
-      <button id="layout-use-last" class="btn primary hidden"><span>Use my last screenshot</span></button>
-      <button id="layout-choose" class="btn">Choose a file…</button>
+
+  <div id="layout-pane-map" class="layout-pane">
+    <p class="await-sub">A full-screen screenshot has the game’s UI in it too. Draw boxes over everything that isn’t map — they’re cut out of every map screenshot of exactly that size. Pictures for pins are left whole.</p>
+    <div class="ll-label">Layouts</div>
+    <div id="layout-list"></div>
+    <div id="layout-pick" class="layout-drop">
+      <div class="ld-ico">🖼️</div>
+      <div class="ld-ttl">Paste a full-screen screenshot of the map screen</div>
+      <div class="ld-sub"><span class="kbd">Ctrl + V</span> or drop it here — its size becomes the layout’s size</div>
+      <div class="ld-btns">
+        <button id="layout-use-last" class="btn primary hidden"><span>Use my last screenshot</span></button>
+        <button id="layout-choose" class="btn">Choose a file…</button>
+      </div>
     </div>
-  </div>
-  <div id="layout-edit" class="hidden">
-    <div class="layout-head">
-      <span id="layout-size" class="layout-size"></span>
-      <span class="layout-modes marker-only">
-        <button id="layout-tool-cut" class="btn active" title="Draw boxes over the parts that aren’t map">✂ Cut out UI</button>
-        <button id="layout-tool-marker" class="btn" title="Draw a box round your player marker">📍 Player marker</button>
-      </span>
-      <span id="layout-hint" class="layout-hint"></span>
-    </div>
-    <div class="layout-stage"><canvas id="layout-canvas"></canvas></div>
-    <div class="layout-tools">
-      <span id="layout-count" class="layout-count"></span>
-      <button id="layout-preview" class="btn" title="Show what goes onto the map — the cut parts become see-through">Preview</button>
-      <button id="layout-del-box" class="btn">Delete box</button>
-      <button id="layout-clear" class="btn">Clear all</button>
-      <button id="layout-another" class="btn subtle" title="Swap the example for another screenshot">Other screenshot…</button>
+    <div id="layout-edit" class="hidden">
+      <div class="layout-head">
+        <span id="layout-size" class="layout-size"></span>
+        <span class="layout-hint">Drag to cover each part that isn’t map · drag a box to move it, its edges to resize · right-click or Del removes it</span>
+      </div>
+      <div class="layout-stage"><canvas id="layout-canvas"></canvas></div>
+      <div class="layout-tools">
+        <span id="layout-count" class="layout-count"></span>
+        <button id="layout-preview" class="btn" title="Show what goes onto the map — the cut parts become see-through">Preview</button>
+        <button id="layout-del-box" class="btn">Delete box</button>
+        <button id="layout-clear" class="btn">Clear all</button>
+        <button id="layout-another" class="btn subtle" title="Swap the example for another screenshot">Other screenshot…</button>
+      </div>
     </div>
   </div>
+
+  <div id="layout-pane-marker" class="layout-pane hidden">
+    <p class="await-sub">Show the app what your player marker looks like, and every screenshot you place drops its pin onto the marker by itself. Use any screenshot with the marker in it — it doesn’t have to be one of your layouts.</p>
+    <div id="layout-marker">
+      <canvas id="layout-marker-thumb" width="96" height="64"></canvas>
+      <div class="lm-text">
+        <span class="lm-ttl">Player marker</span>
+        <span class="lm-sub lm-on lm-saved">Found on every screenshot you place — the pin drops onto it.</span>
+        <span class="lm-sub lm-draw">This close-up is what it will look for — only the lit part counts. Save to keep it.</span>
+        <span class="lm-sub lm-off">None yet — paste a screenshot with your marker in it, then click the marker.</span>
+      </div>
+      <button id="layout-marker-del" class="ll-del lm-on" title="Forget the player marker">✕</button>
+    </div>
+    <div id="marker-pick" class="layout-drop">
+      <div class="ld-ico">📍</div>
+      <div class="ld-ttl">Paste a screenshot with your player marker in it</div>
+      <div class="ld-sub"><span class="kbd">Ctrl + V</span> or drop it here — best where nothing else touches the marker</div>
+      <div class="ld-btns">
+        <button id="marker-use-last" class="btn primary hidden"><span>Use my last screenshot</span></button>
+        <button id="marker-choose" class="btn">Choose a file…</button>
+      </div>
+    </div>
+    <div id="marker-edit" class="hidden">
+      <div class="layout-head">
+        <span id="marker-size" class="layout-size"></span>
+        <span class="layout-hint">Click your player marker to box it, or drag a snug box round it · drag the box to move it</span>
+      </div>
+      <div class="layout-stage"><canvas id="marker-canvas"></canvas></div>
+      <div class="layout-tools">
+        <span id="marker-count" class="layout-count"></span>
+        <button id="marker-del-box" class="btn">Delete box</button>
+        <button id="marker-another" class="btn subtle" title="Swap this screenshot for another">Other screenshot…</button>
+      </div>
+    </div>
+  </div>
+
   <div class="dlg-actions">
     <button id="btn-layout-save" class="btn primary" disabled>Save layout</button>
     <button id="btn-layout-close" class="btn">Close</button>

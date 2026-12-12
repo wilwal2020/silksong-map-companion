@@ -1519,14 +1519,14 @@ body.placing-paste #paste-hint, body.placing-paste #empty-hint { display: none; 
 .layout-hint { color: var(--text-dim); font-size: .78rem; }
 .layout-stage { display: flex; justify-content: center; background: #000; border: 1px solid var(--border);
   border-radius: 6px; overflow: hidden; }
-#layout-canvas { display: block; touch-action: none; cursor: crosshair; }
+#layout-canvas, #marker-canvas { display: block; touch-action: none; cursor: crosshair; }
 .layout-tools { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .layout-count { margin-right: auto; color: var(--text-dim); font-size: .84rem; }
 .gm-ico svg { width: 18px; height: 18px; display: block; margin: 0 auto; }
 
 /* player marker (custom games only) */
 #dlg-layout.no-marker .marker-only { display: none !important; }
-#layout-marker { display: flex; align-items: center; gap: 12px; margin: 12px 0 4px; padding: 8px 10px;
+#layout-marker { display: flex; align-items: center; gap: 12px; margin: 12px 0; padding: 8px 10px;
   background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; }
 #layout-marker.has { border-color: #6b5a2c; }
 #layout-marker-thumb { flex: none; border-radius: 6px; border: 1px solid var(--border);
@@ -1538,8 +1538,15 @@ body.placing-paste #paste-hint, body.placing-paste #empty-hint { display: none; 
 #layout-marker:not(.has) #layout-marker-thumb { display: none; }
 .ll-label { font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); margin-top: 12px; }
 #layout-list { margin-top: 6px; }
-.layout-modes { display: inline-flex; gap: 4px; }
-.layout-modes .btn { padding: 4px 10px; font-size: .8rem; }
 #layout-marker .lm-draw, #layout-marker.drawing .lm-saved, #layout-marker.drawing #layout-marker-del { display: none; }
 #layout-marker.drawing .lm-draw { display: inline; }
 #layout-marker.drawing { border-color: #f2c14e; }
+
+/* the two tabs: the map's cut-outs, and the player marker */
+.layout-tabs { display: flex; gap: 2px; margin: 10px 0 4px; border-bottom: 1px solid var(--border); }
+.layout-tab { position: relative; background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  color: var(--text-dim); font: inherit; font-size: .88rem; font-weight: 600; padding: 7px 14px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; }
+.layout-tab:hover { color: var(--text); }
+.layout-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.lt-dot { width: 7px; height: 7px; border-radius: 50%; background: #f2c14e; }

@@ -21,7 +21,7 @@ const KEY = 'screenLayouts';      // { [gameId]: Layout[] }
 // The example is kept at full size: a player marker boxed on it later is cut
 // out of it, and a shrunk copy would hand the marker finder a blurred marker.
 const SAMPLE_MAX = 4096;
-const MARKER_KEY = 'playerMarkers';  // { [gameId]: { png, box, w, h, updated } }
+const MARKER_KEY = 'playerMarkers';  // { [gameId]: { png, box, w, h, shot, at, updated } }
 
 // Layout: { id, w, h, cuts: [{x, y, w, h}] in that screenshot's pixels,
 //           on: bool, sample: Blob (a small JPEG of the example), updated }
@@ -43,7 +43,9 @@ export async function loadLayouts(id) {
 // What this game's player marker looks like: a crop of an example screenshot
 // (the box you drew plus a margin of ground — see marker.js cropMarker), with
 // `box` = where your box sits inside it, and w/h = the size of the
-// screenshot it came from.
+// screenshot it came from. That screenshot is kept too, as `shot`, with your
+// box on it at `at` — the marker tab shows it again, to box afresh. (A marker
+// saved before the tab existed has no shot.)
 export function playerMarker() { return markers[gameId] || null; }
 
 export async function savePlayerMarker(m) {
