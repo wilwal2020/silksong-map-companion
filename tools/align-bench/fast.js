@@ -90,7 +90,7 @@ export function featFast(ex, bmp, start, cache, {
   try { const d = ex.distinctness(bc, rect); sharp = d ? d.sharp : null; } catch { sharp = null; }
   if (dense) dc = L.denseCheck(ex.canvas, bc, { x: rect.x * s, y: rect.y * s, w: rect.w * s, h: rect.h * s });
   T.sharp = performance.now();
-  const ok = r.inliers >= minInl && (sharp == null || sharp >= 0.12);
+  const ok = r.inliers >= minInl && (sharp == null || sharp >= 0.15);
   return {
     ok, rect, featRect, inl: r.inliers, kRel: r.k, sharp, dense: dc, ...base,
     inlFrac: m.length ? r.inliers / m.length : 0, spread: r.spread,

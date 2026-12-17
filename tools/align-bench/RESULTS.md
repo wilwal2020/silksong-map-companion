@@ -66,3 +66,27 @@ Islets, 68 pastes (one zoom, repeating grid), after correcting #70/#73/#82:
 
 Timings (fast, MIO): shot ORB ~20 ms, match ~200 ms, RANSAC ~7 ms, polish ~130 ms,
 distinctness ~11 ms; half-res layer cache rebuild 0.3–0.5 s (full-res 0.8 s).
+
+# Full-screen screenshots (2026-12-12)
+
+A full-screen shot of a small map (Silksong's Gamorga, 2560×1440, the map about a
+tenth of the picture) found its exact spot and was then refused: `distinctness`
+averaged over the whole overlap, which is mostly the blurred game world behind the
+map. Two changes in explored.js:
+
+- `distinctness` is measured only where the composite has something drawn
+  (`contrastMask`), and `ALIGN_MIN_SHARP` went from 0.12 to 0.15.
+- `autoAlign` searches with just the part of the shot that has anything drawn in it
+  (`contentBounds`) when that is under half the picture.
+
+| | old | new |
+|---|---|---|
+| Gamorga full screen, UI cut, at its spot | sharp 0.064, refused | 0.59, placed within ~1 px |
+| same, dropped 2000 px away / at 0.7× size | refused | placed |
+| correct pastes, sharp (MIO + Islets, at truth) | from 0.139 | from 0.198 |
+| photos and other games' screenshots, sharp | up to 0.115 | up to 0.114 |
+| MIO, 50 % drop (69) | 45 exact / 3 close / 21 refused | the same |
+| Islets, 50 % drop (68) | 50 exact / 11 WRONG / 7 refused | 50 exact / 8 WRONG / 10 refused |
+
+(Islets includes the wrong truths listed above.) With the UI NOT cut out, the frame
+round the map spans the screen, so nothing is trimmed and only a near drop lines up.

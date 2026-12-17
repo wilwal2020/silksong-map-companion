@@ -4,7 +4,7 @@ import * as L from './lib.js';
 
 // ---- copied from js/app.js — keep in step with it -------------------------
 export const ALIGN_SCALES = [0.5, 0.58, 0.67, 0.77, 0.88, 1, 1.15, 1.32, 1.52, 1.74, 2];
-const ALIGN_MIN_SHARP = 0.12;
+const ALIGN_MIN_SHARP = 0.15;
 export function alignAccepted(r, minCover = 0.5) {
   return !!r && r.cover >= minCover && (r.sharp ?? 1) >= ALIGN_MIN_SHARP
     && (r.score >= 0.03 || r.evidence >= 0.5);

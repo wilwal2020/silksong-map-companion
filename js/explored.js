@@ -277,6 +277,43 @@ function contrastMask(cnv) {
   return { m, n };
 }
 
+// Where in a screenshot the map is, when that is clearly less than all of it:
+// { x, y, w, h } in its own pixels, or null when the map fills the picture (a
+// hand snip, or a full-screen shot of a big map) and there is nothing to gain.
+//
+// The outermost 1.5% of what is drawn is left out on each side, so a stray
+// speck — an FPS counter in the corner — doesn't stretch it back to full size.
+// This only picks what to SEARCH with; nothing is ever cut from the paste.
+function contentBounds(bitmap) {
+  const W = bitmap.width, H = bitmap.height;
+  const f = Math.min(1, 900 / Math.max(W, H));
+  const w = Math.max(1, Math.round(W * f)), h = Math.max(1, Math.round(H * f));
+  const c = canvasOf(w, h);
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.imageSmoothingQuality = REDUCE;
+  x.drawImage(bitmap, 0, 0, w, h);
+  const { m, n } = contrastMask(c);
+  if (n < 200) return null;
+  const cols = new Int32Array(w), rows = new Int32Array(h);
+  for (let p = 0; p < m.length; p++) if (m[p]) { cols[p % w]++; rows[(p / w) | 0]++; }
+  const span = a => {
+    const cut = n * 0.015;
+    let lo = 0, hi = a.length - 1;
+    for (let t = a[lo]; t <= cut && lo < hi; t += a[++lo]);
+    for (let t = a[hi]; t <= cut && hi > lo; t += a[--hi]);
+    return [lo, hi + 1];
+  };
+  const [x0, x1] = span(cols), [y0, y1] = span(rows);
+  // some room round it, and never so small that there is little to go on
+  const side = (a, b, len) => {
+    const size = Math.min(len, Math.max((b - a) / f * 1.1, 400));
+    const at = Math.max(0, Math.min(len - size, (a + b) / 2 / f - size / 2));
+    return [Math.floor(at), Math.min(len - Math.floor(at), Math.ceil(size))];
+  };
+  const [bx, bw] = side(x0, x1, W), [by, bh] = side(y0, y1, H);
+  return bw * bh < W * H * 0.5 ? { x: bx, y: by, w: bw, h: bh } : null;
+}
+
 function canvasOf(w, h) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
@@ -639,7 +676,31 @@ export class Explored {
   // `minCover` is the bar the caller will judge the answer by. An answer that
   // already falls short of it skips the pixel polish and the neighbour check,
   // and comes back with `sharp: null`.
-  autoAlign(bitmap, rect, { pad = 1.6, scales = null, bound = null, minCover = null } = {}) {
+  //
+  // A full-screen screenshot can be mostly not-map: a small area in the middle
+  // of a blurred game world. The search works on a shrunken copy of the shot,
+  // and shrunk by its full width such a map is a smudge — so the search is run
+  // on just the part that has anything drawn in it, and the answer is given
+  // back for the whole screenshot.
+  autoAlign(bitmap, rect, opts = {}) {
+    const b = contentBounds(bitmap);
+    if (!b) return this._align(bitmap, rect, opts);
+    const c = canvasOf(b.w, b.h);
+    c.getContext('2d').drawImage(bitmap, -b.x, -b.y);
+    const k = rect.w / bitmap.width;
+    const part = { x: rect.x + b.x * k, y: rect.y + b.y * k, w: b.w * k, h: b.h * k };
+    // the drop is still as far off as a drop of the whole picture can be, so
+    // the smaller part gets a wider window than its own size would earn it
+    const r = this._align(c, part, { pad: 3, ...opts });
+    if (!r) return r;
+    const kr = r.w / b.w;
+    return {
+      ...r, x: r.x - b.x * kr, y: r.y - b.y * kr,
+      w: bitmap.width * kr, h: bitmap.height * kr,
+    };
+  }
+
+  _align(bitmap, rect, { pad = 1.6, scales = null, bound = null, minCover = null } = {}) {
     const s = this.scale;
     const bmp = canvasOf(bitmap.width, bitmap.height);
     bmp.getContext('2d').drawImage(bitmap, 0, 0);
@@ -1337,6 +1398,16 @@ export class Explored {
   // texture and nothing changes, because nothing was ever lining up. So this
   // compares the chosen spot against the same measure a stride away in eight
   // directions, and reports how much better being in the right place made it.
+  //
+  // Asked only where the map has something DRAWN — its lines, names and icons —
+  // and not over the whole overlap. A full-screen screenshot is mostly the
+  // blurred game world behind the map, which is different in every screenshot
+  // and the same a stride away, so averaged in it drowned the lines out: a
+  // full-screen paste found its exact spot and was then turned away for
+  // "fitting no better than beside it" (0.06, where the same map snipped tight
+  // scored 0.19). On the lines alone it scores 0.55. Over the bench's real
+  // pastes the correct ones run from 0.198 up, and photos of rooms and
+  // screenshots of another game stop at 0.114 (see tools/align-bench).
   distinctness(bitmap, rect, { reach = 30 } = {}) {
     const s = this.scale;
     const D = Math.max(6, Math.round(reach * s));
@@ -1353,30 +1424,37 @@ export class Explored {
     sx.imageSmoothingEnabled = true;
     sx.drawImage(bitmap, 0, 0, kw, kh);
     const S = sx.getImageData(0, 0, kw, kh).data;
-    const stride = Math.max(1, Math.round(Math.sqrt((kw * kh) / 20000)));
+
+    // what is drawn on the map here, thinned to a bounded number of points
+    const M = contrastMask(ec);
+    const stride = Math.max(1, Math.floor(M.n / 20000));
+    const ink = [];
+    let seen = 0;
+    for (let p = 0; p < M.m.length; p++) {
+      if (M.m[p] && E[p * 4 + 3] >= 24 && !(seen++ % stride)) ink.push(p);
+    }
 
     const at = (dx, dy) => {
-      let wsum = 0, dsum = 0;
-      for (let y = 0; y < kh; y += stride) {
-        const erow = (y + D + dy) * ew + D + dx, srow = y * kw;
-        for (let x = 0; x < kw; x += stride) {
-          const ei = (erow + x) * 4;
-          const a = E[ei + 3];
-          if (a < 24) continue;
-          const si = (srow + x) * 4;
-          if (S[si + 3] < 24) continue;
-          const el = E[ei] * 0.299 + E[ei + 1] * 0.587 + E[ei + 2] * 0.114;
-          const sl = S[si] * 0.299 + S[si + 1] * 0.587 + S[si + 2] * 0.114;
-          const wt = a / 255;
-          wsum += wt;
-          dsum += wt * Math.abs(el - sl);
-        }
+      let wsum = 0, dsum = 0, n = 0;
+      for (const p of ink) {
+        const x = p % ew - D - dx, y = ((p / ew) | 0) - D - dy;
+        if (x < 0 || y < 0 || x >= kw || y >= kh) continue;
+        const si = (y * kw + x) * 4;
+        if (S[si + 3] < 24) continue;          // cut out of the screenshot
+        const ei = p * 4;
+        const el = E[ei] * 0.299 + E[ei + 1] * 0.587 + E[ei + 2] * 0.114;
+        const sl = S[si] * 0.299 + S[si + 1] * 0.587 + S[si + 2] * 0.114;
+        const wt = E[ei + 3] / 255;
+        n++;
+        wsum += wt;
+        dsum += wt * Math.abs(el - sl);
       }
-      return wsum < 200 ? null : dsum / wsum;
+      return n < 60 ? null : dsum / wsum;
     };
 
     const here = at(0, 0);
-    if (here == null) return null;
+    // nothing drawn under it means nothing that could have lined up
+    if (here == null) return { here: 0, near: 0, sharp: 0 };
     const away = [];
     for (const [dx, dy] of [[D, 0], [-D, 0], [0, D], [0, -D], [D, D], [-D, -D], [D, -D], [-D, D]]) {
       const v = at(dx, dy);

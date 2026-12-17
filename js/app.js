@@ -1917,7 +1917,7 @@ function buildMatchBar() {
 // moved, so the difference jumps; a photo of a room is a wash of texture that
 // covers whatever is under it wherever it lands, so moving it changes nothing.
 // Every other measure asks how GOOD the fit is, and answers well for both.
-const ALIGN_MIN_SHARP = 0.12;
+const ALIGN_MIN_SHARP = 0.15;
 
 function alignAccepted(r) {
   return !!r && r.cover >= alignMinCover && (r.sharp ?? 1) >= ALIGN_MIN_SHARP
