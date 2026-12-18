@@ -18,6 +18,7 @@ import {
   playerMarker, savePlayerMarker, deletePlayerMarker,
 } from './screenlayouts.js';
 import { findMarker, prepareMarker, cropMarker } from './marker.js';
+import { MAP_LOOK, mapLookOf } from './pastekind.js';
 
 const $ = s => document.querySelector(s);
 
@@ -1316,6 +1317,8 @@ const TOOL_SVG = {
   check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>',
+  // a camera — "this is a picture of the place"
+  picture: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
 };
 
 // The floating align toolbar. `groups` is an array of button groups (thin
@@ -1475,10 +1478,13 @@ function updatePlaceSize(rect) {
 // null if it was cancelled. `mask` makes an irregular piece grabbable only by
 // its own shape; `onMove` is called on every change (the lasso carries the
 // pins along with it).
+// `asPicture`, for a pasted screenshot: offers "Picture" — it isn't map at all
+// but a picture of the place. Called just before the placement is dropped.
+let endPlacement = null;   // ends the placement in progress from outside: endPlacement(false)
 function positionPaste(bitmap, rect, {
   undoBase = null, mask = null, onMove = null, okLabel = 'Place it',
   resizable = true, aids = !work().isBlank(), deletable = false, deleteLabel = 'Delete',
-  noPin = false,
+  noPin = false, asPicture = null,
 } = {}) {
   return new Promise(resolve => {
     placeBaseWidth = bitmap.width;
@@ -1513,6 +1519,7 @@ function positionPaste(bitmap, rect, {
 
     const finish = ok => {
       document.removeEventListener('keydown', onKey, true);
+      if (endPlacement === finish) endPlacement = null;
       view.onPlacementEdit = null;
       placementMoveCb = null;
       rebuildPlaceTools = null;
@@ -1546,6 +1553,7 @@ function positionPaste(bitmap, rect, {
       else if (deletable && (e.key === 'Delete')) { e.preventDefault(); e.stopPropagation(); finish('delete'); }
     };
     document.addEventListener('keydown', onKey, true);
+    endPlacement = finish;
 
     // groups: [size readout] · [align aids] · [confirm], each shown when useful.
     // Rebuilt rather than restyled when the Resize toggle flips, because the
@@ -1628,6 +1636,15 @@ function positionPaste(bitmap, rect, {
         id: 'pt-place-nopin', icon: TOOL_SVG.check, label: 'No pin', primary: true,
         title: 'Place it and stop there — no pin, no “click your player” step',
         fn: () => finish('nopin'),
+      });
+      // Not map at all: it was the picture of the place. With a picture
+      // already waiting, that one was the map — so it is the swap.
+      if (asPicture) confirm.push({
+        id: 'pt-picture', icon: TOOL_SVG.picture, label: heldShot ? 'Swap' : 'Picture',
+        title: heldShot
+          ? 'Wrong way round: this is the picture of the place, and the picture waiting for its pin is the map'
+          : 'This isn’t the map — it’s a picture of the place. Keep it for the next pin instead',
+        fn: () => { asPicture(); finish(false); },
       });
       if (deletable) confirm.push({ icon: TOOL_SVG.trash, label: deleteLabel, danger: true,
         title: `${deleteLabel} (Del)`, fn: () => finish('delete') });
@@ -2322,10 +2339,10 @@ function alignQuick(onto, img, start) {
 // tried goes along with the decoded image, so the place flow carries on from
 // here instead of decoding the same image and running the same searches again
 // before it reaches the size ladder.
-async function tryPlaceOnPaste(blob) {
+async function tryPlaceOnPaste(blob, opts) {
   beginWork();
   try {
-    return await placeOnPaste(blob);
+    return await placeOnPaste(blob, opts);
   } finally {
     endWork();
   }
@@ -2333,18 +2350,23 @@ async function tryPlaceOnPaste(blob) {
 
 // Resolves with null once the paste has been dealt with, or with
 // { bitmap, start, tried } for the place flow to carry on from.
-async function placeOnPaste(blob) {
-  const bitmap = await mapBitmap(blob);
+//
+// `unsure`: it looks more like a picture of the place than a map (see
+// sortPaste), so this is asked first whether it is a map at all. It is when it
+// lines up with the map, or shows your player marker; otherwise it resolves
+// with { picture: true } and nothing on the map has moved.
+async function placeOnPaste(blob, { unsure = false } = {}) {
+  const bitmap = await mapBitmap(blob, { quiet: unsure });
   const start = startRectFor(bitmap);
   // float it over the map while we look, the same as a screenshot being
   // located in Silksong — so it never just appears somewhere; you watch it
-  // arrive and settle onto the spot it found
-  showPasteGhost(bitmap);
-  spinner(true, 'Seeing where this goes…');
+  // arrive and settle onto the spot it found. Not while it may not be a map.
+  if (!unsure) showPasteGhost(bitmap);
+  spinner(true, unsure ? 'Map, or a picture of the place?' : 'Seeing where this goes…');
   await new Promise(r => setTimeout(r, 30));   // let the spinner paint
   let r = null;
   try {
-    r = alignQuick(work(), bitmap, start);
+    if (!work().isBlank()) r = alignQuick(work(), bitmap, start);
   } catch (e) {
     console.warn('[map] paste pre-align failed:', e.message);
   }
@@ -2352,13 +2374,25 @@ async function placeOnPaste(blob) {
   dockSpinner(false);
   console.log('[map] paste pre-align:', r);
   if (alignAccepted(r)) {
+    if (unsure) { lastMapShot = blob; showPasteGhost(bitmap); }
     const rect = { x: r.x, y: r.y, w: r.w, h: r.h, exact: true };
     await view.flyGhostTo(rect);               // ...and lands on its spot
     // then hand it over: the ghost becomes the placement you confirm, so it
     // is never composited on the strength of the aligner's word alone
     view.clearGhost();
-    await placeAndCommit(bitmap, rect, { snapped: true, dropped: start });
+    await placeAndCommit(bitmap, rect, { snapped: true, dropped: start, blob });
     return null;
+  }
+  if (unsure) {
+    // no spot of its own on the map — but a map of somewhere new still has
+    // you on it
+    let m = null;
+    if (preparedMarker) {
+      try { m = findMarker(bitmap, preparedMarker); } catch (e) { console.warn('[map] marker search failed:', e.message); }
+    }
+    console.log('[map] unsure paste, player marker:', m);
+    if (!(m && m.found)) { bitmap.close?.(); return { picture: true }; }
+    lastMapShot = blob;
   }
   // Nothing failed — it just didn't find its own spot, so no shake. It goes
   // quietly on to be placed by hand.
@@ -2410,18 +2444,34 @@ async function manualPlace(blob, pre = null) {
     if (alignAccepted(r)) { start = { ...start, x: r.x, y: r.y, w: r.w, h: r.h }; snapped = true; }
   }
 
-  await placeAndCommit(bitmap, start, { snapped, dropped });
+  await placeAndCommit(bitmap, start, { snapped, dropped, blob });
 }
 
 // Hand it to you to confirm, then put it down. Nothing is composited until you
 // say so — a paste that lined itself up still gets the same last look as one
 // you dragged there, because "it found a spot" and "that is the right spot"
 // are not the same claim.
-async function placeAndCommit(bitmap, start, { snapped = false, dropped = null } = {}) {
-  const rect = await positionPaste(bitmap, start,
-    { snapped, undoBase: snapped ? dropped : null, noPin: true });
+//
+// `blob` is the pasted file. While it is out, the screenshot can still turn
+// out to be the picture of the place rather than the map — by the "Picture"
+// button, or by a second paste that is more map-like (see pairWithPlacing).
+async function placeAndCommit(bitmap, start, { snapped = false, dropped = null, blob = null } = {}) {
+  // `strong`: it lined itself up with the map — then it IS the map, whatever
+  // else gets pasted while it waits for you
+  const me = blob ? { blob, strong: snapped, turn: null } : null;
+  pastePlacing = me;
+  let rect;
+  try {
+    rect = await positionPaste(bitmap, start, {
+      snapped, undoBase: snapped ? dropped : null, noPin: true,
+      asPicture: me ? () => { me.turn = { button: true }; } : null,
+    });
+  } finally {
+    if (pastePlacing === me) pastePlacing = null;
+  }
   if (!rect) {
     bitmap.close?.();
+    if (me && me.turn) { turnToPicture(me); return false; }
     updateEmptyHint();
     toast('Paste cancelled — nothing was added.');
     return false;
@@ -2446,7 +2496,10 @@ function askPlayerLocation(msg = 'Now click your player’s spot on the map to d
 // go back for it, a paste can be parked here: the next pin you add picks it
 // up automatically. Survives a reload (it's kept in the game's store), so
 // stepping away and coming back doesn't lose it.
-let heldShot = null;      // { blob, url }
+// `guess` is the look score when the app parked it here by itself, judging by
+// its look (see sortPaste) — null when you said so. A guess can still be
+// overruled by the paste that comes next; your word can't.
+let heldShot = null;      // { blob, url, guess }
 
 function renderHeldShot() {
   const el = $('#held-shot');
@@ -2456,9 +2509,9 @@ function renderHeldShot() {
   if (heldShot) $('#held-shot-img').src = heldShot.url;
 }
 
-function setHeldShot(blob, { persist = true } = {}) {
+function setHeldShot(blob, { persist = true, guess = null } = {}) {
   if (heldShot) URL.revokeObjectURL(heldShot.url);
-  heldShot = { blob, url: URL.createObjectURL(blob) };
+  heldShot = { blob, url: URL.createObjectURL(blob), guess };
   if (persist) store.putMeta('heldShot', blob);
   renderHeldShot();
 }
@@ -2486,10 +2539,12 @@ function takeHeldShot() {
 // picture for a pin is the same full-screen size, and keeps all of itself.
 let lastMapShot = null;   // the last map screenshot, uncut — "use my last one"
 
-async function mapBitmap(blob) {
-  lastMapShot = blob;
+// `quiet`: it may yet turn out to be a picture of the place (see sortPaste), so
+// it neither counts as your last map screenshot nor says what it cut.
+async function mapBitmap(blob, { quiet = false } = {}) {
+  if (!quiet) lastMapShot = blob;
   const { bitmap, layout } = await cutBitmap(await createImageBitmap(blob));
-  if (layout) {
+  if (layout && !quiet) {
     const n = layout.cuts.length;
     toast(`Cut out ${n} part${n === 1 ? '' : 's'} of the screen — your ${fmtSize(layout.w, layout.h)} layout.`);
   }
@@ -2916,9 +2971,16 @@ function routePaste(blob) {
     layoutTakeImage(blob);
     return;
   }
-  // one screenshot at a time while one is being positioned by hand
+  // one screenshot at a time while one is being positioned by hand — but a
+  // pasted map screenshot has a partner: the picture of the place
   if (view.placement) {
-    toast('Finish placing the current screenshot first.');
+    if (pastePlacing) pairWithPlacing(blob);
+    else toast('Finish placing the current screenshot first.');
+    return;
+  }
+  // Silksong's "what did you paste?" is open on the first of a pair
+  if ($('#dlg-paste').open && currentPaste) {
+    pairWithChooser(blob);
     return;
   }
   // the pin editor's empty picture slot takes a paste straight away
@@ -2941,11 +3003,7 @@ function routePaste(blob) {
   // a place, not the map" — it's the whole question the chooser used to ask,
   // answered by where you were already pointing
   if (overShotSlot()) {
-    const replaced = !!heldShot;
-    setHeldShot(blob);
-    toast(replaced
-      ? 'Kept instead — the previous waiting picture was dropped.'
-      : 'Picture kept. The next pin you add gets it.', 'ok');
+    keepAsPicture(blob);
     return;
   }
   // hovering an EMPTY pin (its marker or its open card) attaches the paste to
@@ -2961,27 +3019,189 @@ function routePaste(blob) {
     toast('Screenshot attached.', 'ok');
     return;
   }
-  // A game you place by hand has nothing left to ask: a picture of a place goes
-  // on the slot at the bottom of the screen, so anything pasted anywhere else
-  // is a map screenshot. It still tries to line itself up first — landing
-  // already positioned is the same either way.
-  if (handPlaced()) {
-    if (explored.isBlank()) handleManualPlace(blob);
-    else tryPlaceOnPaste(blob).then(left => { if (left) handleManualPlace(blob, left); });
+  // A map screenshot is on its way to a pin (being located, or waiting for
+  // you to click where you are) — so this is the picture to go with it.
+  if (mapBusy) {
+    keepAsPicture(blob, { msg: 'Picture kept — it goes on the pin for this screenshot.' });
     return;
   }
 
-  // A picture is already parked waiting for its pin, and the message that
-  // parked it said to paste your map screenshot next — so this is that. Asking
-  // "what did you paste?" only to be told the same thing every time is a step
-  // for nothing. (To swap the waiting picture instead, paste with the pointer
-  // over it — see overShotSlot.)
+  sortPaste(blob);
+}
+
+// ------------------------------------------ map screenshot, or a picture?
+
+// You take two screenshots — the game world and the map — and paste them one
+// after the other, in either order (Windows keeps both: Win+V). Which is which
+// is worked out here, so neither needs telling apart by hand:
+//
+//   - a screenshot that lines up with your map, or shows your player marker,
+//     is a map;
+//   - otherwise its look decides (pastekind.js): drawn and flat, or textured;
+//   - and the second of a pair settles it — of two screenshots of the same
+//     game the less map-like one is the picture, even when the first guess
+//     about the first one was wrong.
+//
+// The picture waits in the slot at the bottom of the screen and goes on the
+// pin the map screenshot makes. Pointing at that slot while pasting still
+// says "picture" outright (see overShotSlot), and both guesses can be undone
+// in one click: "It's the map" on the waiting picture, "Picture" (or "Swap")
+// while a screenshot is being placed.
+
+// a map screenshot is being handled: from the paste until its pin is made
+let mapBusy = 0;
+// the pasted screenshot being positioned by hand: { blob, strong, turn }
+let pastePlacing = null;
+
+// each paste's look score, worked out once
+const lookCache = new WeakMap();
+async function lookOf(blob) {
+  if (!lookCache.has(blob)) {
+    let v = MAP_LOOK;   // unreadable — no opinion either way
+    try { v = await mapLookOf(blob); } catch (e) { console.warn('[map] look score failed:', e.message); }
+    lookCache.set(blob, v);
+    console.log('[map] map look:', +v.toFixed(3));
+  }
+  return lookCache.get(blob);
+}
+
+// A paste with no partner in the air yet.
+async function sortPaste(blob) {
+  const look = await lookOf(blob);
+
   if (heldShot) {
-    handleMapScreenshot(blob);
+    // A picture is already waiting, and the message that parked it said to
+    // paste your map screenshot next — so this is that. Unless the app parked
+    // it by its look alone and this one looks even less like a map: then the
+    // pair came the other way round.
+    if (heldShot.guess != null && look < heldShot.guess) {
+      mapPaste(heldShot.blob);   // first, so the toast below knows a map is on its way
+      keepAsPicture(blob, { guess: look,
+        msg: 'This one’s the picture — so the one that was waiting is your map, and goes on the map now.' });
+      return;
+    }
+    mapPaste(blob);
     return;
   }
 
-  openPasteChooser(blob);
+  if (look >= MAP_LOOK) {
+    // Silksong still asks which KIND of map screenshot: one area, or the
+    // whole map to bring yours up to date
+    if (handPlaced()) mapPaste(blob);
+    else openPasteChooser(blob);
+    return;
+  }
+
+  // It looks like a picture of the place. In a game you place by hand it gets
+  // one more chance first: a map shot that lines up with your map, or shows
+  // your marker, is a map whatever it looks like.
+  if (handPlaced() && (!explored.isBlank() || preparedMarker)) {
+    mapBusy++;
+    try {
+      const left = await tryPlaceOnPaste(blob, { unsure: true });
+      if (!left) return;                         // it lined up: it was a map
+      if (!left.picture) { await handleManualPlace(blob, left); return; }   // it has you on it
+    } finally {
+      mapBusy--;
+    }
+  }
+  keepAsPicture(blob, { guess: look,
+    msg: 'Looks like a picture of the place — kept for the next pin. Paste your map screenshot next.' });
+}
+
+// Put a paste through as a map screenshot.
+async function mapPaste(blob) {
+  mapBusy++;
+  try {
+    if (!handPlaced()) return await handleMapScreenshot(blob);
+    // it still tries to line itself up first — landing already positioned is
+    // the same as being dragged there
+    if (explored.isBlank()) return await handleManualPlace(blob);
+    const left = await tryPlaceOnPaste(blob);
+    if (left) await handleManualPlace(blob, left);
+  } finally {
+    mapBusy--;
+  }
+}
+
+// Park a paste as the picture for the next pin. `guess` is its look score when
+// the app decided that by itself; `msg` replaces the plain toast.
+function keepAsPicture(blob, { guess = null, msg = null } = {}) {
+  const replaced = heldShot && heldShot.blob !== blob;
+  setHeldShot(blob, { guess });
+  // the placement toolbar's Picture button becomes Swap
+  rebuildPlaceTools?.();
+  const text = msg || (replaced
+    ? 'Kept instead — the previous waiting picture was dropped.'
+    : 'Picture kept. The next pin you add gets it.');
+  // offer to take a guess back only when nothing else is in the air
+  const undo = guess != null && !mapBusy && !view.placement
+    ? { label: 'It’s the map', fn: heldToMap } : null;
+  toast(text, 'ok', undo);
+}
+
+// "That waiting picture is my map screenshot" — on the map it goes.
+function heldToMap() {
+  if (!heldShot) return;
+  if (view.placement || mapBusy) { toast('Finish placing the current screenshot first.'); return; }
+  const blob = heldShot.blob;
+  clearHeldShot();
+  freezeDrop(null);   // nothing pointed at — it starts in the middle of the view
+  mapPaste(blob);
+}
+
+// A second paste while the first is out being positioned. The one already
+// placed is the map if it lined itself up; otherwise the more map-like of the
+// two is.
+async function pairWithPlacing(blob) {
+  const me = pastePlacing;
+  const [look, placedLook] = [await lookOf(blob), await lookOf(me.blob)];
+  // it was put down (or given up) while this was being looked at
+  if (pastePlacing !== me || !view.placement) { routePaste(blob); return; }
+  if (!me.strong && look > placedLook) {
+    me.turn = { next: blob };
+    endPlacement?.(false);        // placeAndCommit hands over to turnToPicture
+    return;
+  }
+  keepAsPicture(blob, { msg: 'Picture kept — it goes on the pin for this screenshot.' });
+}
+
+// The screenshot being placed was the picture of the place, not the map.
+function turnToPicture(me) {
+  // a second paste showed it up: that one is the map
+  if (me.turn.next) {
+    keepAsPicture(me.blob, { guess: lookCache.get(me.blob) ?? null,
+      msg: 'Swapped them round — that one was the picture, and this one is your map.' });
+    const next = me.turn.next;
+    setTimeout(() => mapPaste(next));
+    return;
+  }
+  // the Picture button. A picture already waiting must then be the map.
+  const held = heldShot;
+  if (held && held.blob !== me.blob) {
+    keepAsPicture(me.blob,
+      { msg: 'Swapped them round — this is the picture, and the one that was waiting goes on the map.' });
+    setTimeout(() => mapPaste(held.blob));
+    return;
+  }
+  keepAsPicture(me.blob, { msg: 'Picture kept — the next pin you add gets it. Paste your map screenshot next.' });
+  updateEmptyHint();
+}
+
+// The Silksong chooser is open on one screenshot and another comes in: the
+// more map-like one is the one being asked about, the other is its picture.
+async function pairWithChooser(blob) {
+  const cur = currentPaste;
+  const [look, curLook] = [await lookOf(blob), await lookOf(cur.blob)];
+  if (currentPaste !== cur || !$('#dlg-paste').open) { routePaste(blob); return; }
+  if (look > curLook) {
+    currentPaste = { blob, url: URL.createObjectURL(blob) };
+    $('#paste-preview').src = currentPaste.url;
+    URL.revokeObjectURL(cur.url);
+    keepAsPicture(cur.blob, { msg: 'The first one’s the picture — kept for the pin. This one is the map.' });
+  } else {
+    keepAsPicture(blob, { msg: 'Picture kept — it goes on the pin for this screenshot.' });
+  }
 }
 
 // is the pointer over the picture slot (or the picture already waiting in it)
@@ -3008,15 +3228,13 @@ for (const b of document.querySelectorAll('#dlg-paste button[data-type]')) {
     if (!paste) return;
     URL.revokeObjectURL(paste.url);
     const type = b.dataset.type;
-    if (type === 'map') await handleMapScreenshot(paste.blob);
+    if (type === 'map') await mapPaste(paste.blob);
     else if (type === 'env') await handleEnvScreenshot(paste.blob);
     else if (type === 'full') await handleFullMap(paste.blob);
     else if (type === 'hold') {
-      const replaced = !!heldShot;
-      setHeldShot(paste.blob);
-      toast(replaced
+      keepAsPicture(paste.blob, { msg: heldShot
         ? 'Kept instead — the previous waiting picture was dropped.'
-        : "Picture kept. The next pin you add gets it — paste your map screenshot when you're ready.", 'ok');
+        : "Picture kept. The next pin you add gets it — paste your map screenshot when you're ready." });
     }
   });
 }
@@ -4048,6 +4266,7 @@ function buildToolbar() {
   $('#btn-add-pin').addEventListener('click', () => placing ? stopPlacing() : startPlacing());
   $('#pin-keep').addEventListener('change', syncKeepRow);
 
+  $('#held-shot-map').addEventListener('click', heldToMap);
   $('#held-shot-x').addEventListener('click', () => {
     clearHeldShot();
     toast('Waiting picture thrown away.');

@@ -134,14 +134,14 @@
     <span id="spinner-msg">Locating screenshot on the map&hellip;</span>
   </div>
 
-  <!-- Where the next pin's picture comes from (games you place by hand): hover
-       this and paste, and the picture waits here instead of going on the map.
-       That's the whole question the paste chooser used to ask. -->
-  <div id="shot-slot" title="Hover here and paste a picture of what's here — the next pin you add takes it">
+  <!-- Where the next pin's picture comes from (games you place by hand). A
+       paste is sorted into map or picture by itself (sortPaste in app.js);
+       hovering this while pasting says "picture" outright. -->
+  <div id="shot-slot" title="Paste a picture of what's here anywhere — it's told apart from a map screenshot by itself. Hover here while pasting to be sure.">
     <span class="ss-ico">📷</span>
     <div class="ss-text">
       <b>Picture for the next pin</b>
-      <span>Hover here and paste it</span>
+      <span>Paste it with your map shot, in any order</span>
     </div>
   </div>
 
@@ -152,6 +152,7 @@
       <b>Picture waiting</b>
       <span>Goes on the next pin you add</span>
     </div>
+    <button id="held-shot-map" title="Not a picture of the place but a map screenshot — put it on the map">It’s the map</button>
     <button id="held-shot-x" title="Throw this picture away" aria-label="Throw this picture away">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
     </button>
